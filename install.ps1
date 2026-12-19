@@ -25,17 +25,83 @@ $env:TORCH_HOME = Join-Path $Runtime "cache\torch"
 $env:CUDA_CACHE_PATH = Join-Path $Runtime "cache\cuda"
 $env:OLLAMA_MODELS = $OllamaModels
 
-function Step($message) { Write-Host ""; Write-Host "==> $message" -ForegroundColor Cyan }
+$StepCount = 7
+$script:StepNumber = 0
+function Step($message) {
+    $script:StepNumber++
+    Write-Host ""
+    Write-Host "==> [$script:StepNumber/$StepCount] $message" -ForegroundColor Cyan
+}
 function Run($exe, $arguments) {
     & $exe @arguments
     if ($LASTEXITCODE -ne 0) { throw "Command failed with exit code ${LASTEXITCODE}: $exe" }
 }
+# curl.exe is part of Windows 10 and 11. It shows a progress bar without the
+# slowdown of Invoke-WebRequest's own one, and can continue a dropped download.
 function Download($url, $path) {
-    if (-not (Test-Path -LiteralPath $path)) {
-        $partial = "$path.download"
-        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $partial
-        Move-Item -LiteralPath $partial -Destination $path -Force
+    if (Test-Path -LiteralPath $path) { return }
+    $name = Split-Path -Leaf $path
+    $partial = "$path.download"
+    Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+    Write-Host "  Downloading $name"
+    for ($attempt = 1; $attempt -le 4; $attempt++) {
+        & "$env:SystemRoot\System32\curl.exe" --location --fail --show-error --progress-bar `
+            --connect-timeout 30 --continue-at - --output $partial $url
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($attempt -eq 4) { throw "Could not download $name. Check the internet connection and run Install.bat again." }
+        Write-Host "  The download stopped; trying again..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 3
+    }
+    Move-Item -LiteralPath $partial -Destination $path -Force
+}
+# Unpacks beside the target first, so an interrupted setup never leaves half a
+# program that the next run would take for a finished one.
+function Unpack($zipPath, $destination) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $name = Split-Path -Leaf $zipPath
+    $staging = Join-Path $TempDir "unpack"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $staging | Out-Null
+    try { $zip = [IO.Compression.ZipFile]::OpenRead($zipPath) }
+    catch {
+        Remove-Item -LiteralPath $zipPath -Force
+        throw "The download $name was damaged. Run Install.bat again to download it again."
+    }
+    try {
+        $total = [Math]::Max([long]1, [long]($zip.Entries | Measure-Object -Property Length -Sum).Sum)
+        $done = [long]0
+        $shown = -1
+        $buffer = New-Object byte[] (4MB)
+        foreach ($entry in $zip.Entries) {
+            $target = [IO.Path]::GetFullPath((Join-Path $staging $entry.FullName))
+            if (-not $target.StartsWith("$staging\")) { throw "$name contains an unsafe path." }
+            if ($entry.FullName -match '[\\/]$') {
+                [void][IO.Directory]::CreateDirectory($target)
+                continue
+            }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+            $source = $entry.Open()
+            $output = [IO.File]::Create($target)
+            try {
+                while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $output.Write($buffer, 0, $read)
+                    $done += $read
+                    $percent = [int][Math]::Floor(100 * $done / $total)
+                    if ($percent -ne $shown) {
+                        $shown = $percent
+                        $bar = ("#" * [int][Math]::Floor($percent / 2.5)).PadRight(40, ".")
+                        Write-Host -NoNewline "`r  Unpacking [$bar] $percent%   "
+                    }
+                }
+            } finally { $output.Dispose(); $source.Dispose() }
+        }
+    } finally { $zip.Dispose() }
+    Write-Host ""
+    if (Test-Path -LiteralPath $destination) {
+        & "$env:SystemRoot\System32\robocopy.exe" $staging $destination /E /MOVE /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "Could not copy $name into $destination." }
+    } else {
+        Move-Item -LiteralPath $staging -Destination $destination
     }
 }
 
@@ -56,12 +122,8 @@ if (-not (Test-Path -LiteralPath $Python)) {
         Remove-Item -LiteralPath $pythonZip -Force
         throw "The Python download was damaged or incomplete. Run Install.bat again to download it again."
     }
-    # Unpack beside the target first, so an interrupted setup never leaves half a Python.
-    $pythonUnpack = Join-Path $TempDir "python-unpack"
-    Remove-Item -LiteralPath $pythonUnpack, $PythonDir -Recurse -Force -ErrorAction SilentlyContinue
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($pythonZip, $pythonUnpack)
-    Move-Item -LiteralPath $pythonUnpack -Destination $PythonDir
+    Remove-Item -LiteralPath $PythonDir -Recurse -Force -ErrorAction SilentlyContinue
+    Unpack $pythonZip $PythonDir
     if (-not (Test-Path -LiteralPath $Python)) {
         throw "Python could not be unpacked into the project folder."
     }
@@ -75,8 +137,7 @@ $ollamaExe = Join-Path $OllamaDir "ollama.exe"
 if (-not (Test-Path -LiteralPath $ollamaExe)) {
     $ollamaZip = Join-Path $TempDir "ollama-windows-amd64.zip"
     Download "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" $ollamaZip
-    New-Item -ItemType Directory -Force -Path $OllamaDir | Out-Null
-    Expand-Archive -LiteralPath $ollamaZip -DestinationPath $OllamaDir -Force
+    Unpack $ollamaZip $OllamaDir
     if (-not (Test-Path -LiteralPath $ollamaExe)) {
         $found = Get-ChildItem -LiteralPath $OllamaDir -Filter "ollama.exe" -Recurse | Select-Object -First 1
         if ($found) { Copy-Item -LiteralPath $found.FullName -Destination $ollamaExe -Force }
@@ -89,7 +150,7 @@ $hasRocm = [bool](Get-ChildItem -LiteralPath $OllamaDir -Filter "ggml-hip.dll" -
 if ($hasAmdGpu -and -not $hasRocm) {
     $rocmZip = Join-Path $TempDir "ollama-windows-amd64-rocm.zip"
     Download "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64-rocm.zip" $rocmZip
-    Expand-Archive -LiteralPath $rocmZip -DestinationPath $OllamaDir -Force
+    Unpack $rocmZip $OllamaDir
 }
 
 # Install Python packages into the folder-local runtime. Use NumPy 2 and the
@@ -101,8 +162,8 @@ Run $Python @("-m", "pip", "install", "--upgrade", "deno")
 
 $hasNvidia = $false
 try { $hasNvidia = [bool]((Get-CimInstance Win32_VideoController).Name -match "NVIDIA") } catch {}
+Step "Installing project-local NVIDIA acceleration libraries"
 if ($hasNvidia) {
-    Step "Installing project-local NVIDIA acceleration libraries"
     Run $Python @("-m", "pip", "install", "--upgrade", "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*")
 } else {
     Write-Host "No NVIDIA graphics card found, so its libraries are not needed."
