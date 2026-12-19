@@ -1,0 +1,56 @@
+"""User settings that persist between sessions (``runtime/settings.json``).
+
+Only small, user-chosen preferences live here; paths and model constants stay
+in :mod:`mwn_app.config`. A missing or unreadable file means defaults, and
+keys that are no longer used are ignored.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from .config import APP_DIR
+from .utilities import write_json_atomic
+
+SETTINGS_PATH = APP_DIR / "settings.json"
+DEFAULTS: dict[str, Any] = {
+    # "caption_cleanup" (local AI punctuation pass on captions) was removed in
+    # 2.8.20; a saved value is ignored like any other unknown key.
+    # Each new clip gets a random, readable caption look (color, font, outline,
+    # box/glow/shadow, spoken-word highlight). Off = the classic white style.
+    "random_caption_styles": True,
+    # Interface colors: "dark" (original) or "light" (white with the logo's blue).
+    "theme": "dark",
+}
+
+
+def load_settings() -> dict[str, Any]:
+    settings = dict(DEFAULTS)
+    try:
+        saved = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings
+    if isinstance(saved, dict):
+        settings.update({key: saved[key] for key in DEFAULTS if key in saved})
+    return settings
+
+
+def save_settings(**changes: Any) -> dict[str, Any]:
+    """Merge known keys into the saved settings and write them atomically."""
+    settings = load_settings()
+    settings.update({key: value for key, value in changes.items() if key in DEFAULTS})
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(SETTINGS_PATH, settings)
+    return settings
+
+
+def current_theme() -> str:
+    from .themes import THEMES
+
+    theme = str(load_settings().get("theme") or "dark")
+    return theme if theme in THEMES else "dark"
+
+
+def random_caption_styles_enabled() -> bool:
+    return bool(load_settings().get("random_caption_styles", True))

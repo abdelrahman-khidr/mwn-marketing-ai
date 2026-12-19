@@ -1,0 +1,18 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = [".venv", "runtime", "projects", "outputs"]
+# Keep tool caches out of the project root.
+cache-dir = "runtime/cache/ruff"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+follow_imports = "silent"
+check_untyped_defs = false
+warn_unused_ignores = true
+files = ["mwn_app", "tests"]
+cache_dir = "runtime/cache/mypy"

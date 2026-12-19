@@ -1,0 +1,1047 @@
+"""Create a ChatGPT-assisted Instagram cover from a clip's transcript and frame."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from . import openai_usage
+from .config import OPENAI_RESPONSE_MODEL, PROJECT_DIR
+
+WIDTH, HEIGHT = 1080, 1920
+BRAND_TEAL = (82, 167, 178)
+BRAND_BLUE = (27, 91, 119)
+WHITE = (248, 250, 250)
+NAVY = (8, 28, 39)
+POSTER_STYLE_ID = "reel-poster-generator-v4-centered-logo"
+PANEL_NAVY = (0, 56, 75)
+ACCENT_TEAL = (84, 210, 216)
+TITLE_WHITE = (247, 247, 242)
+
+
+def _progress(callback, percent, detail):
+    if callback:
+        callback(int(percent), detail)
+
+
+def _read_transcript(srt_path, fallback=""):
+    if not srt_path or not Path(srt_path).is_file():
+        return str(fallback).strip()
+    lines = []
+    for line in Path(srt_path).read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        item = line.strip()
+        if not item or item.isdigit() or "-->" in item:
+            continue
+        lines.append(item)
+    return re.sub(r"\s+", " ", " ".join(lines)).strip() or str(fallback).strip()
+
+
+def _openai_api_key():
+    """Read the optional OpenAI credential from the process environment."""
+    return os.environ.get("OPENAI_API_KEY", "").strip()
+
+
+def _make_cover_brief(
+    transcript,
+    progress_cb=None,
+    previous_headline="",
+    generation_number=1,
+    frame=None,
+    focus=(0.5, 0.4),
+):
+    """Identify the clip's core SRT theme, then make a matching cover title."""
+    api_key = _openai_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "Cover title generation requires the OPENAI_API_KEY environment variable."
+        )
+    # Send the complete clip transcript for theme accuracy. Clips are short; the
+    # 6,000-character safety cap prevents unexpectedly large requests.
+    compact = re.sub(r"\s+", " ", transcript).strip()
+    if len(compact) > 6000:
+        span = 1900
+        starts = (0, max(0, (len(compact) - span) // 2), len(compact) - span)
+        title_context = " … ".join(compact[start : start + span].strip() for start in starts)
+    else:
+        title_context = compact
+    prompt = (
+        "You create an accurate Instagram cover title from one short clip's SRT. Read the "
+        "entire supplied transcript first. Determine the single main subject/message and state "
+        "it as a concrete 3–8 word theme. Then write a clear 2–4 word headline of at most "
+        "22 characters including spaces, that represents that theme for a viewer who has not "
+        "seen the clip. It "
+        "must read as a complete, meaningful phrase on its own. Do not copy a random phrase from "
+        "the beginning or ending. Do not use fragments, filler, or words that do not form a "
+        "meaningful title. Stay in the transcript's dominant language. Do not add facts, slogans, "
+        "religious rulings, or scripture that are not explicitly supported. Return theme and "
+        "headline only in the required JSON fields. "
+        + ("Avoid repeating: " + previous_headline + ". " if previous_headline else "")
+        + "\nCLIP SRT TRANSCRIPT:\n"
+        + title_context
+    )
+    schema = {
+        "type": "object",
+        "properties": {"theme": {"type": "string"}, "headline": {"type": "string"}},
+        "required": ["theme", "headline"],
+        "additionalProperties": False,
+    }
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(
+            {
+                "model": OPENAI_RESPONSE_MODEL,
+                "input": prompt,
+                "reasoning": {"effort": "low"},
+                "max_output_tokens": 256,
+                "store": False,
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": "clip_cover_brief",
+                        "strict": True,
+                        "schema": schema,
+                    }
+                },
+            }
+        ).encode("utf-8"),
+        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
+        method="POST",
+    )
+    _progress(progress_cb, 12, "Analyzing the clip SRT theme and choosing its cover title")
+    payload = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            try:
+                body = json.loads(exc.read().decode("utf-8", errors="replace"))
+                detail = body.get("error", {}).get("message", "Request rejected")
+            except Exception:
+                detail = "Request rejected"
+            if attempt == 0 and exc.code in (429, 500, 502, 503, 504):
+                _progress(progress_cb, 18, "Retrying temporary ChatGPT analysis issue…")
+                time.sleep(2)
+                continue
+            raise RuntimeError(
+                f"ChatGPT could not analyze this clip's SRT (HTTP {exc.code}): {detail[:240]}"
+            ) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt == 0:
+                _progress(progress_cb, 18, "Retrying temporary connection issue…")
+                time.sleep(2)
+                continue
+            raise RuntimeError(f"Could not reach ChatGPT for clip theme analysis: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RuntimeError(
+            "ChatGPT returned an invalid API response while analyzing this clip's SRT."
+        )
+    openai_usage.record("clip_cover_brief", OPENAI_RESPONSE_MODEL, payload)
+    if payload.get("error"):
+        api_error = payload["error"]
+        message = (
+            api_error.get("message", "The API returned an error.")
+            if isinstance(api_error, dict)
+            else str(api_error)
+        )
+        raise RuntimeError("ChatGPT cover analysis failed: " + message[:240])
+    if payload.get("status") not in (None, "completed"):
+        details = payload.get("incomplete_details") or {}
+        reason = details.get("reason") or payload.get("status") or "unknown response status"
+        raise RuntimeError(
+            f"ChatGPT did not finish the clip theme/title response ({reason}). Try regenerating the cover."
+        )
+    output_text = payload.get("output_text")
+    response_text = output_text.strip() if isinstance(output_text, str) else ""
+    if not response_text:
+        text_parts = []
+        refusals = []
+        for item in payload.get("output", []):
+            if item.get("type") != "message":
+                continue
+            for part in item.get("content", []):
+                if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                    text_parts.append(part["text"])
+                elif part.get("type") == "refusal":
+                    refusals.append(str(part.get("refusal", "")))
+        if refusals:
+            raise RuntimeError("ChatGPT refused the cover title request: " + refusals[0][:200])
+        response_text = "\n".join(text_parts).strip()
+    if not response_text:
+        item_types = (
+            ", ".join(str(item.get("type", "unknown")) for item in payload.get("output", []))
+            or "none"
+        )
+        raise RuntimeError(
+            f"ChatGPT finished without returning a theme/title (response items: {item_types})."
+        )
+    try:
+        result = json.loads(response_text)
+    except (json.JSONDecodeError, TypeError):
+        # Be tolerant of a JSON object wrapped in markdown or a short preface,
+        # while still requiring the schema's two explicit fields below.
+        match = re.search(r"\{[\s\S]*\}", response_text)
+        try:
+            result = json.loads(match.group(0)) if match else None
+        except (json.JSONDecodeError, TypeError):
+            result = None
+    if result is None:
+        raise RuntimeError("ChatGPT returned text, but not a readable theme/title JSON object.")
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "ChatGPT returned an invalid theme/title response; no fallback title was used."
+        )
+    theme = str(result.get("theme", "")).strip()
+    headline = str(result.get("headline", "")).strip()
+    headline = re.sub(r"\s+", " ", headline).strip().strip("`*_\"“”' .,:;!?–—-•#")
+    theme = re.sub(r"\s+", " ", theme).strip().strip("`*_\"“”' .,:;!?–—-•#")
+    mood = "reflective"
+    if (
+        not headline
+        or len(headline) > 90
+        or not 2 <= len(headline.split()) <= 4
+        or not 2 <= len(theme.split()) <= 8
+    ):
+        raise RuntimeError(
+            "ChatGPT did not return a usable 2-4 word title and 2-8 word SRT theme. Regenerate the cover to retry."
+        )
+    return headline, mood, OPENAI_RESPONSE_MODEL, theme
+
+
+def _face_and_sharpness(image):
+    """Rank clear, attentive-looking frames with a face and visible eye detail."""
+    import cv2
+    import numpy as np
+
+    analysis_image = image.copy()
+    analysis_image.thumbnail((960, 960), Image.Resampling.LANCZOS)
+    rgb = np.asarray(analysis_image.convert("RGB"))
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    focus = (0.5, 0.38)
+    face_bonus = 0.0
+    details = {
+        "face": False,
+        "eyes_visible": 0,
+        "gesture_hint": False,
+        "face_top": None,
+        "face_bottom": None,
+        "face_center_y": None,
+    }
+    try:
+        cascade = cv2.CascadeClassifier(
+            str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
+        )
+        faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(35, 35))
+        if len(faces):
+            x, y, w, h = max(faces, key=lambda rect: rect[2] * rect[3])
+            focus = ((x + w / 2) / analysis_image.width, (y + h / 2) / analysis_image.height)
+            face_bonus = min(500.0, (w * h / (analysis_image.width * analysis_image.height)) * 8000)
+            details["face"] = True
+            details["face_top"] = y / analysis_image.height
+            details["face_bottom"] = (y + h) / analysis_image.height
+            details["face_center_y"] = (y + h / 2) / analysis_image.height
+            # Favor a face sitting higher in the frame, leaving room for the
+            # bottom logo/title group while sharpness and visible eyes remain key.
+            face_bonus += max(0, min(180, (0.58 - details["face_center_y"]) * 600))
+
+            # Two visible eyes is a useful, inexpensive proxy for a camera-facing,
+            # alert portrait. Avoids frames where the speaker is turned away or
+            # their eyes are likely closed; it is a ranking signal, not emotion AI.
+            eye_file = Path(cv2.data.haarcascades) / "haarcascade_eye_tree_eyeglasses.xml"
+            eyes = cv2.CascadeClassifier(str(eye_file))
+            face_gray = gray[
+                max(0, y) : min(gray.shape[0], y + h), max(0, x) : min(gray.shape[1], x + w)
+            ]
+            upper_face = face_gray[: max(1, int(face_gray.shape[0] * 0.62)), :]
+            found_eyes = (
+                eyes.detectMultiScale(upper_face, scaleFactor=1.08, minNeighbors=5, minSize=(8, 8))
+                if not eyes.empty()
+                else ()
+            )
+            # Keep only detections in separated left/right halves to ignore
+            # duplicate detections of glasses frames.
+            eye_centers = sorted(
+                (int(ex + ew / 2), int(ey + eh / 2)) for ex, ey, ew, eh in found_eyes
+            )
+            separated = []
+            for center in eye_centers:
+                if not separated or all(
+                    abs(center[0] - prior[0]) > w * 0.16 for prior in separated
+                ):
+                    separated.append(center)
+            details["eyes_visible"] = min(2, len(separated))
+            if len(separated) >= 2:
+                face_bonus += 85
+            elif len(separated) == 1:
+                face_bonus += 12
+            else:
+                face_bonus -= 100
+
+            # A hand-like skin region near the torso is only a gentle preference;
+            # the face itself is excluded so it cannot count as a gesture.
+            hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+            skin = cv2.inRange(hsv, (0, 18, 45), (25, 190, 255))
+            torso_y = min(skin.shape[0], y + h + int(h * 0.12))
+            torso = skin[torso_y:, :]
+            if torso.size:
+                contours, _ = cv2.findContours(torso, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                min_hand_area = max(120, int(analysis_image.width * analysis_image.height * 0.0015))
+                max_hand_area = int(analysis_image.width * analysis_image.height * 0.12)
+                details["gesture_hint"] = any(
+                    min_hand_area <= cv2.contourArea(contour) <= max_hand_area
+                    for contour in contours
+                )
+                if details["gesture_hint"]:
+                    face_bonus += 25
+    except Exception:
+        pass
+    exposure_penalty = abs(float(np.mean(gray)) - 126) * 0.45
+    return sharpness + face_bonus - exposure_penalty, focus, details["face"], details
+
+
+def _speaker_portrait_crop(image, speaker_center_x=0.5):
+    """Match the speaker-centered 9:16 crop used to render the saved clip."""
+    image = image.convert("RGB")
+    width, height = image.size
+    crop_width = min(width, max(2, int(height * 9 / 16 / 2) * 2))
+    if crop_width >= width:
+        return image
+    try:
+        center_x = min(0.95, max(0.05, float(speaker_center_x))) * width
+    except (TypeError, ValueError):
+        center_x = width / 2
+    left = int(min(max(0, center_x - crop_width / 2), width - crop_width))
+    left -= left % 2
+    return image.crop((left, 0, left + crop_width, height))
+
+
+# The Cover button rotates through this many of the best speaker frames.
+SPEAKER_FRAME_OPTIONS = 3
+
+
+def rank_speaker_frames(candidates, anchor=None, limit=SPEAKER_FRAME_OPTIONS):
+    """Return up to ``limit`` frame candidates, best first.
+
+    Each candidate is ``(score, path, focus, has_face, details, timestamp)``.
+    The one-second anchor frame (the moment the clip poster was taken) comes
+    first when it shows a face, so a new cover still matches the clip poster.
+    Then frames with visible eyes, then other face frames, each by score.
+    Without any detected face, the anchor and then the sharpest frames are used.
+    """
+    speaker = [c for c in candidates if c[3]]
+    if speaker:
+        ranked = [anchor] if anchor is not None and anchor[3] else []
+        ranked += sorted(
+            (c for c in speaker if c is not anchor),
+            key=lambda c: (bool(c[4].get("eyes_visible", 0)), c[0]),
+            reverse=True,
+        )
+    else:
+        ranked = [anchor] if anchor is not None else []
+        ranked += sorted(
+            (c for c in candidates if c is not anchor), key=lambda c: c[0], reverse=True
+        )
+    return ranked[: max(1, limit)]
+
+
+def choose_speaker_frame(options, previous_timestamp=None):
+    """Pick the option after the one the current cover uses (wrapping around).
+
+    With no previous cover, or one whose frame is not among the options, the
+    first (best) option is used.
+    """
+    if previous_timestamp is not None and len(options) > 1:
+        for index, option in enumerate(options):
+            if abs(float(option[5]) - float(previous_timestamp)) <= 0.3:
+                return options[(index + 1) % len(options)], (index + 1) % len(options)
+    return options[0], 0
+
+
+def _extract_best_frame(
+    video_path, start, end, progress_cb=None, previous_timestamp=None, speaker_center_x=0.5
+):
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    source = Path(video_path)
+    if not source.is_file():
+        raise RuntimeError("The original project video could not be found for cover creation.")
+    duration = max(0.2, float(end) - float(start))
+    fractions = (0.12, 0.20, 0.28, 0.36, 0.44, 0.52, 0.60, 0.68, 0.76, 0.84, 0.92)
+    anchor_candidate = None
+    candidates = []
+    anchor_timestamp = float(start) + min(1.0, duration / 2)
+    timestamps = [anchor_timestamp]
+    for fraction in fractions:
+        candidate_time = float(start) + duration * fraction
+        if all(abs(candidate_time - existing) > 0.2 for existing in timestamps):
+            timestamps.append(candidate_time)
+    with tempfile.TemporaryDirectory(prefix="mwn-cover-") as temporary:
+        folder = Path(temporary)
+        for index, timestamp in enumerate(timestamps, 1):
+            frame_path = folder / f"frame-{index}.png"
+            command = [
+                get_ffmpeg_exe(),
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{timestamp:.3f}",
+                "-i",
+                str(source),
+                "-frames:v",
+                "1",
+                "-y",
+                str(frame_path),
+            ]
+            try:
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                if result.returncode == 0 and frame_path.is_file():
+                    with Image.open(frame_path) as opened:
+                        candidate_frame = _speaker_portrait_crop(opened, speaker_center_x)
+                        score, focus, has_face, details = _face_and_sharpness(candidate_frame)
+                    # Keep only a path and compact metadata while ranking frames;
+                    # reopen the winning full-resolution PNG after the scan.
+                    candidate = (score, frame_path, focus, has_face, details, timestamp)
+                    if index == 1:
+                        anchor_candidate = candidate
+                    candidates.append(candidate)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            _progress(
+                progress_cb,
+                30 + int(20 * index / len(timestamps)),
+                f"Finding a clear speaker frame ({index}/{len(timestamps)})",
+            )
+        # Read the winner before TemporaryDirectory removes the extracted frames.
+        if not candidates:
+            raise RuntimeError("Could not extract a usable frame from the original video.")
+        # A new cover uses the best option (the clip-poster moment when the
+        # speaker is visible there); each regenerate moves to the next of the
+        # top speaker frames.
+        options = rank_speaker_frames(candidates, anchor_candidate)
+        chosen, rank = choose_speaker_frame(options, previous_timestamp)
+        with Image.open(chosen[1]) as opened:
+            chosen_frame = _speaker_portrait_crop(opened, speaker_center_x)
+    details = dict(chosen[4])
+    details["frame_rank"] = rank + 1
+    details["frame_options"] = [round(float(option[5]), 3) for option in options]
+    return chosen_frame, chosen[2], chosen[3], details, chosen[5]
+
+
+def _cover_crop_geometry(image_size, size, focus):
+    width, height = size
+    image_width, image_height = image_size
+    scale = max(width / image_width, height / image_height)
+    resized_width = round(image_width * scale)
+    resized_height = round(image_height * scale)
+    fx = min(1.0, max(0.0, float(focus[0]))) * resized_width
+    fy = min(1.0, max(0.0, float(focus[1]))) * resized_height
+    left = int(min(max(0, fx - width / 2), resized_width - width))
+    top = int(min(max(0, fy - height / 2), resized_height - height))
+    return resized_width, resized_height, left, top
+
+
+def _cover_crop(image, size, focus=(0.5, 0.4)):
+    image = image.convert("RGB")
+    width, height = size
+    resized_width, resized_height, left, top = _cover_crop_geometry(image.size, size, focus)
+    resized = image.resize((resized_width, resized_height), Image.Resampling.LANCZOS)
+    return resized.crop((left, top, left + width, top + height))
+
+
+def _font(size, bold=True):
+    fonts = Path("C:/Windows/Fonts")
+    options = (
+        [fonts / "arialbd.ttf", fonts / "segoeuib.ttf"]
+        if bold
+        else [fonts / "arial.ttf", fonts / "segoeui.ttf"]
+    )
+    for path in options:
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size=size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def _logo(path):
+    if not path or not Path(path).is_file():
+        return None
+    image = Image.open(path).convert("RGBA")
+    pixels = image.load()
+    for y in range(image.height):
+        for x in range(image.width):
+            r, g, b, a = pixels[x, y]
+            # Keep the supplied logo's navy and teal exactly as designed; remove
+            # only its white canvas so it sits cleanly over the video frame.
+            if min(r, g, b) > 230 and max(r, g, b) - min(r, g, b) < 22:
+                pixels[x, y] = (r, g, b, 0)
+    # The supplied PNG has a large square white canvas. Center the visible mark,
+    # not that original canvas, or transparent padding makes the logo look off.
+    alpha = image.getchannel("A").point(lambda value: 255 if value > 8 else 0)
+    bounds = alpha.getbbox()
+    if not bounds:
+        return image
+    image = image.crop(bounds)
+    padded = Image.new("RGBA", (image.width + 2, image.height + 2), (0, 0, 0, 0))
+    padded.alpha_composite(image, (1, 1))
+    return padded
+
+
+def _display_text(text):
+    """Shape Arabic for Pillow while leaving other scripts unchanged."""
+    if not re.search(r"[\u0600-\u06ff\ufb50-\ufdff\ufe70-\ufeff]", text):
+        return text
+    try:
+        import arabic_reshaper
+        from bidi.algorithm import get_display
+
+        return get_display(arabic_reshaper.reshape(text))
+    except ImportError:
+        return text
+
+
+def _wrap(draw, text, font, max_width):
+    """Wrap words using the final shaped text width, including for Arabic."""
+    lines, current = [], ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        measured = _display_text(candidate)
+        if current and draw.textbbox((0, 0), measured, font=font)[2] > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _face_y_after_crop(image_size, size, focus, face_details, key):
+    """Map an already-detected source face edge (0–1) into the 9:16 crop (0–1)."""
+    value = face_details.get(key)
+    if value is None:
+        return None
+    _, resized_height, _, crop_top = _cover_crop_geometry(image_size, size, focus)
+    return (float(value) * resized_height - crop_top) / size[1]
+
+
+def _face_bottom_after_crop(image_size, size, focus, face_details):
+    """Map the already-detected source face bottom into the 9:16 crop."""
+    return _face_y_after_crop(image_size, size, focus, face_details, "face_bottom")
+
+
+# The chin should sit no further than this fraction of the cover height above
+# the logo badge; a larger gap zooms the speaker photo in to close it.
+MAX_CHIN_TO_BADGE_GAP = 0.10
+
+
+def _reframe_zoom(chin_y, badge_top_y, height=HEIGHT, max_gap=None):
+    """Return the top-anchored zoom (>= 1) that brings the chin near the badge.
+
+    Zooming with the top edge fixed moves a point at ``y`` to ``y * zoom``, so
+    the chin reaches ``badge_top - max_gap * height`` at ``target / chin``.
+    There is deliberately no zoom cap: the user requires the face to always
+    reach the badge; ``_restore_detail`` sharpens if the zoom softens it.
+    """
+    if chin_y is None or badge_top_y is None or chin_y <= 0:
+        return 1.0
+    if max_gap is None:
+        max_gap = MAX_CHIN_TO_BADGE_GAP
+    target = float(badge_top_y) - height * max_gap
+    if target <= chin_y:
+        return 1.0
+    return target / float(chin_y)
+
+
+def _laplacian_sharpness(image, box=None):
+    import cv2
+    import numpy as np
+
+    region = image.crop(box) if box else image
+    gray = cv2.cvtColor(np.asarray(region.convert("RGB")), cv2.COLOR_RGB2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def _restore_detail(zoomed, reference, face_box=None):
+    """Sharpen a zoomed photo only if it lost detail against the unzoomed one.
+
+    Compares Laplacian sharpness of the face area (whole image without a face)
+    and raises an unsharp mask step by step until at least 90% of the original
+    sharpness is back, with a ceiling that keeps skin and beards natural.
+    """
+    from PIL import ImageFilter
+
+    target = _laplacian_sharpness(reference[0], reference[1]) * 0.90
+    current = _laplacian_sharpness(zoomed, face_box)
+    if current >= target:
+        return zoomed, 0
+    best, used = zoomed, 0
+    for percent in (40, 70, 100, 130):
+        candidate = zoomed.filter(ImageFilter.UnsharpMask(radius=1.6, percent=percent, threshold=3))
+        best, used = candidate, percent
+        if _laplacian_sharpness(candidate, face_box) >= target:
+            break
+    return best, used
+
+
+def _zoom_speaker(speaker_frame, focus, zoom, center_x):
+    """Re-crop the source frame ``zoom`` times tighter, top edge fixed.
+
+    Works from the original frame (one resample), centered on the face
+    horizontally, so the result is as sharp as the source allows.
+    """
+    if zoom <= 1.0:
+        return _cover_crop(speaker_frame, (WIDTH, HEIGHT), focus)
+    image = speaker_frame.convert("RGB")
+    resized_width, resized_height, left, top = _cover_crop_geometry(
+        image.size, (WIDTH, HEIGHT), focus
+    )
+    scale = resized_width / image.width
+    view_w, view_h = WIDTH / zoom, HEIGHT / zoom
+    x0 = min(max(0.0, center_x - view_w / 2), WIDTH - view_w)
+    box = (
+        (left + x0) / scale,
+        top / scale,
+        (left + x0 + view_w) / scale,
+        (top + view_h) / scale,
+    )
+    return image.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS, box=box)
+
+
+# Fixed logo lockup: the same logo size and badge position on every cover.
+LOGO_SIZE = 150
+LOGO_BADGE_TOP = 1340
+# Titles are at most two lines in one fixed font size on every cover. At 108 px
+# a line of about 15 characters fits, so a 2–4 word, 22-character title fits.
+TITLE_MAX_LINES = 2
+TITLE_FONT_SIZE = 108
+TITLE_LINE_GAP = 9
+MAX_PANEL_WIDTH = WIDTH - 132
+
+
+def _fit_title(headline, draw, available_height):
+    """Pick the most balanced 1–2 line split at the fixed title font size.
+
+    Returns ``(lines, display_lines, fonts, boxes, panel_heights, total_height)``
+    or ``None`` when the title cannot fit two lines at that size (the font is
+    never shrunk, so every cover's text is the same size).
+    """
+    words = headline.strip().split()
+    if not words:
+        return None
+    splits = [[" ".join(words)]] if len(words) == 1 else []
+    # Two lines at most (TITLE_MAX_LINES), split at any word boundary.
+    splits += [[" ".join(words[:cut]), " ".join(words[cut:])] for cut in range(1, len(words))]
+    max_text_width = MAX_PANEL_WIDTH - 72
+    font = _font(TITLE_FONT_SIZE)
+    # One reference height for every line, so panels and baselines match on
+    # every cover whatever letters (descenders, capitals) a line contains.
+    ref = draw.textbbox((0, 0), "ÁAgy", font=font)
+    panel_height = ref[3] - ref[1] + 34
+    best = None
+    for lines in splits:
+        display_lines = [_display_text(line) for line in lines]
+        boxes = []
+        for line in display_lines:
+            box = draw.textbbox((0, 0), line, font=font)
+            boxes.append((box[0], ref[1], box[2], ref[3]))
+        widths = [box[2] - box[0] for box in boxes]
+        if max(widths) > max_text_width:
+            continue
+        panel_heights = [panel_height] * len(lines)
+        total_height = sum(panel_heights) + TITLE_LINE_GAP * (len(lines) - 1)
+        if total_height > available_height:
+            continue
+        # Most balanced: the smallest widest line.
+        if best is None or max(widths) < best[0]:
+            fonts = [font] * len(lines)
+            best = (
+                max(widths),
+                (lines, display_lines, fonts, boxes, panel_heights, total_height),
+            )
+    return best[1] if best else None
+
+
+def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_info=None):
+    """Keep the still natural and place a logo/title lockup below the speaker's face."""
+    canvas = _cover_crop(speaker_frame, (WIDTH, HEIGHT), focus).convert("RGBA")
+    reliable_face = face_quality.get("face") and face_quality.get("eyes_visible", 0) > 0
+    face_bottom = (
+        _face_bottom_after_crop(speaker_frame.size, (WIDTH, HEIGHT), focus, face_quality)
+        if reliable_face
+        else None
+    )
+    detected_face_bottom = face_bottom
+    face_top = (
+        _face_y_after_crop(speaker_frame.size, (WIDTH, HEIGHT), focus, face_quality, "face_top")
+        if reliable_face
+        else None
+    )
+    if face_bottom is None:
+        # The frame is already cropped using the clip's speaker center. Haar
+        # detection can miss profiles or glasses, so keep the title in the
+        # lower area instead of dropping the speaker or aborting the cover.
+        face_bottom = 0.54
+    # Keep every graphic below the detected face or conservative fallback area.
+    safe_top = int(float(face_bottom) * HEIGHT) + 76
+    group_bottom = HEIGHT - 48
+
+    # A restrained logo-palette gradient darkens only the lower photo area. Its
+    # upper edge starts after the face, leaving skin tones and the room natural.
+    # (Drawn after the title layout is fixed, so a reframed photo sits under it.)
+    gradient_top = min(HEIGHT - 1, max(safe_top - 18, int(HEIGHT * 0.48)))
+
+    # Keep the source logo colors intact and give the navy mark a soft pale-blue
+    # medallion for contrast against the dark gradient (never a white tile).
+    # The logo is always the same size and its badge always sits at the same
+    # place (LOGO_BADGE_TOP), so every cover lines up in the profile grid.
+    logo = logo.copy() if logo else None
+    if logo:
+        logo.thumbnail((LOGO_SIZE, LOGO_SIZE), Image.Resampling.LANCZOS)
+    logo_gap = 17 if logo else 0
+    group_top = LOGO_BADGE_TOP
+    if safe_top > group_top:
+        raise RuntimeError(
+            "The presenter’s face sits too low for the cover logo and title. "
+            "Regenerate to try the next speaker frame."
+        )
+    title_top_limit = group_top + (LOGO_SIZE + 24 + logo_gap if logo else 0)
+
+    panel_draw = ImageDraw.Draw(canvas, "RGBA")
+    chosen = _fit_title(headline, panel_draw, group_bottom - title_top_limit)
+    if chosen is None:
+        raise RuntimeError(
+            "The cover title is too long for two lines at the fixed title size. "
+            "Regenerate the cover for a shorter title."
+        )
+    lines, display_lines, fonts, boxes, panel_heights, total_height = chosen
+
+    # Close a large chin-to-badge gap by zooming the photo in, top edge fixed
+    # (never touching the text). The title layout above is already fixed, so
+    # its text and badge stay identical, and no empty area ever opens up.
+    chin_y = detected_face_bottom * HEIGHT if detected_face_bottom is not None else None
+    zoom = _reframe_zoom(chin_y, group_top)
+    info = {
+        "face_detected": chin_y is not None,
+        "chin_y": None if chin_y is None else round(chin_y),
+        "badge_top_y": group_top,
+        "gap_before_px": None if chin_y is None else round(group_top - chin_y),
+        "zoom": round(zoom, 3),
+        "gap_after_px": None if chin_y is None else round(group_top - chin_y * zoom),
+        "sharpen_percent": 0,
+    }
+    if chin_y is None:
+        print("[cover] No reliable face detected; skipped the chin-to-badge zoom.")
+    elif zoom > 1.0:
+        resized_width, _, crop_left, _ = _cover_crop_geometry(
+            speaker_frame.size, (WIDTH, HEIGHT), focus
+        )
+        center_x = float(focus[0]) * resized_width - crop_left
+        reference = canvas.convert("RGB")
+        zoomed = _zoom_speaker(speaker_frame, focus, zoom, center_x)
+        # Face area before and after the zoom, for the sharpness comparison.
+        top_y = face_top * HEIGHT if face_top is not None else chin_y * 0.6
+        half = max(40.0, (chin_y - top_y) / 2)
+        ref_box = (
+            int(max(0, center_x - half)),
+            int(max(0, top_y)),
+            int(min(WIDTH, center_x + half)),
+            int(chin_y),
+        )
+        x0 = min(max(0.0, center_x - WIDTH / zoom / 2), WIDTH - WIDTH / zoom)
+        zoom_box = (
+            int(max(0, (ref_box[0] - x0) * zoom)),
+            int(ref_box[1] * zoom),
+            int(min(WIDTH, (ref_box[2] - x0) * zoom)),
+            int(min(HEIGHT, ref_box[3] * zoom)),
+        )
+        zoomed, info["sharpen_percent"] = _restore_detail(zoomed, (reference, ref_box), zoom_box)
+        canvas = zoomed.convert("RGBA")
+        panel_draw = ImageDraw.Draw(canvas, "RGBA")
+    if reframe_info is not None:
+        reframe_info.update(info)
+
+    # A restrained logo-palette gradient darkens only the lower photo area.
+    gradient_height = max(1, HEIGHT - gradient_top)
+    gradient = Image.new("RGBA", (1, gradient_height), (0, 0, 0, 0))
+    gradient_pixels = gradient.load()
+    for y in range(gradient_height):
+        t = y / max(1, gradient_height - 1)
+        eased = t * t * (3 - 2 * t)
+        alpha = round(238 * eased)
+        # Blend from logo blue into deep blue-navy at the bottom.
+        color = tuple(round(BRAND_BLUE[i] * (1 - eased) + PANEL_NAVY[i] * eased) for i in range(3))
+        gradient_pixels[0, y] = (*color, alpha)
+    canvas.alpha_composite(
+        gradient.resize((WIDTH, gradient_height), Image.Resampling.BILINEAR), (0, gradient_top)
+    )
+
+    if logo:
+        badge_w = logo.width + 34
+        badge_h = logo.height + 24
+        badge_top = group_top
+        badge_left = (WIDTH - badge_w) // 2
+        badge_center_x = badge_left + badge_w / 2
+        logo_x = round(badge_center_x - logo.width / 2)
+        badge_draw = ImageDraw.Draw(canvas, "RGBA")
+        badge_draw.rounded_rectangle(
+            (badge_left, badge_top, badge_left + badge_w, badge_top + badge_h),
+            radius=26,
+            fill=(188, 229, 235, 235),
+        )
+        canvas.alpha_composite(logo, (logo_x, badge_top + (badge_h - logo.height) // 2))
+        title_top = badge_top + badge_h + logo_gap
+    else:
+        title_top = group_top
+    top = title_top
+    panel_bounds = []
+    for index, (line, visual_line, font, bbox, panel_height) in enumerate(
+        zip(lines, display_lines, fonts, boxes, panel_heights)
+    ):
+        text_width = bbox[2] - bbox[0]
+        panel_width = min(MAX_PANEL_WIDTH, text_width + 64)
+        # Short, consistent stagger recreates the energetic stacked-panel silhouette.
+        offsets = (-16, 0, 14)
+        center_x = WIDTH // 2 + offsets[min(index, 2)]
+        left = int(center_x - panel_width / 2)
+        right = left + panel_width
+        bottom = top + panel_height
+        panel_draw.rounded_rectangle((left, top, right, bottom), radius=30, fill=(*PANEL_NAVY, 255))
+        text_y = top + (panel_height - (bbox[3] - bbox[1])) / 2 - bbox[1]
+        color = TITLE_WHITE if index < len(lines) - 1 or len(lines) == 1 else ACCENT_TEAL
+        panel_draw.text(
+            (center_x - text_width / 2 - bbox[0], text_y),
+            visual_line,
+            font=font,
+            fill=(*color, 255),
+        )
+        panel_bounds.append((left, top, right, bottom))
+        top = bottom + TITLE_LINE_GAP
+
+    # Reference-style teal motion marks stay outside the title backing and face.
+    if panel_bounds:
+        first = panel_bounds[0]
+        last = panel_bounds[-1]
+        mark_color = (*ACCENT_TEAL, 255)
+        for x1, y1, x2, y2 in (
+            (38, first[1] + 18, 92, first[1] + 42),
+            (54, first[1] + 68, 100, first[1] + 68),
+            (WIDTH - 92, last[3] - 54, WIDTH - 40, last[3] - 38),
+            (WIDTH - 100, last[3] - 14, WIDTH - 56, last[3] - 14),
+        ):
+            clear_of_panels = all(
+                y2 < bounds[1] - 6
+                or y1 > bounds[3] + 6
+                or x2 < bounds[0] - 10
+                or x1 > bounds[2] + 10
+                for bounds in panel_bounds
+            )
+            if clear_of_panels:
+                panel_draw.line((x1, y1, x2, y2), fill=mark_color, width=14)
+    return canvas.convert("RGB")
+
+
+def _extract_frame_at_timestamp(video_path, timestamp, progress_cb=None, speaker_center_x=0.5):
+    """Re-extract the saved cover frame for caption-only regeneration."""
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    with tempfile.TemporaryDirectory(prefix="mwn-cover-caption-") as temporary:
+        frame_path = Path(temporary) / "frame.png"
+        command = [
+            get_ffmpeg_exe(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, float(timestamp)):.3f}",
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-y",
+            str(frame_path),
+        ]
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode or not frame_path.is_file():
+            raise RuntimeError("Could not reload the current cover frame from the source video.")
+        with Image.open(frame_path) as opened:
+            frame = _speaker_portrait_crop(opened, speaker_center_x)
+    _, focus, face_found, details = _face_and_sharpness(frame)
+    _progress(progress_cb, 52, "Keeping the current cover image")
+    return frame, focus, face_found, details, float(timestamp)
+
+
+def generate_reel_cover(
+    clip,
+    project_dir=None,
+    logo_path=None,
+    progress_cb=None,
+    regenerate_caption_only=False,
+    custom_text="",
+):
+    """Create or regenerate a high-quality 1080x1920 cover from the clip.
+
+    ``custom_text``: when it has any text, that exact text is the cover title
+    and ChatGPT is not called at all. Only when it is empty does ChatGPT read
+    the clip's SRT and write its own title.
+    """
+    custom_text = re.sub(r"\s+", " ", str(custom_text or "")).strip()
+    source = clip.get("source_video")
+    if not source and project_dir:
+        source = next((str(p) for p in Path(project_dir).glob("source.*") if p.is_file()), None)
+    if not source:
+        raise RuntimeError(
+            "This project does not have its original video available for cover creation."
+        )
+    start = float(clip.get("start", 0) or 0)
+    end = float(clip.get("end", start + float(clip.get("duration", 45) or 45)) or start + 45)
+    transcript = _read_transcript(clip.get("srt"), clip.get("post_text") or clip.get("title", ""))
+    if not custom_text and len(transcript.strip()) < 12:
+        raise RuntimeError("There is not enough transcript text to create a relevant cover.")
+    if not custom_text and not _openai_api_key():
+        raise RuntimeError(
+            "Set the OPENAI_API_KEY Windows user environment variable, "
+            "then regenerate the cover. API usage is billed separately by OpenAI."
+        )
+    project = (
+        Path(project_dir) if project_dir else Path(clip.get("project_dir") or Path(source).parent)
+    )
+    clip_name = re.sub(r"[^\w.-]+", "_", Path(clip.get("path", "Instagram Reel")).stem).strip("._")
+    output_dir = project / "covers" / (clip_name or "clip")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_path = output_dir / "instagram-cover.png"
+    metadata_path = output_dir / "cover.json"
+    previous = {}
+    try:
+        previous = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pass
+    try:
+        generation_number = max(0, int(previous.get("generation_number", 0))) + 1
+    except (TypeError, ValueError):
+        generation_number = 1
+
+    def make_title():
+        if custom_text:
+            # The user's own words go on the cover exactly as typed: no
+            # ChatGPT call, no rewording.
+            _progress(progress_cb, 12, "Using your custom cover text")
+            return custom_text, "reflective", "custom text (no ChatGPT)", ""
+        return _make_cover_brief(
+            transcript, progress_cb, previous.get("headline", ""), generation_number
+        )
+
+    _progress(progress_cb, 3, "Reading this clip's transcript")
+    if regenerate_caption_only and previous.get("source_frame_seconds") is not None:
+        frame, focus, face_found, frame_quality, timestamp = _extract_frame_at_timestamp(
+            source,
+            previous["source_frame_seconds"],
+            progress_cb,
+            speaker_center_x=clip.get("speaker_center_x", 0.5),
+        )
+        headline, mood, headline_model, clip_theme = make_title()
+    else:
+        frame, focus, face_found, frame_quality, timestamp = _extract_best_frame(
+            source,
+            start,
+            end,
+            progress_cb,
+            previous_timestamp=previous.get("source_frame_seconds"),
+            speaker_center_x=clip.get("speaker_center_x", 0.5),
+        )
+        headline, mood, headline_model, clip_theme = make_title()
+    _progress(progress_cb, 68, "Applying the consistent reel-poster design")
+    selected_logo = _logo(logo_path or PROJECT_DIR / "logo.png")
+    if selected_logo is None:
+        raise RuntimeError(
+            "The masjid logo is missing. Restore logo.png beside the app, then regenerate the cover."
+        )
+    reframe_info = {}
+    try:
+        image = _compose(frame, focus, headline, mood, selected_logo, frame_quality, reframe_info)
+    except RuntimeError as exc:
+        if custom_text and "too long" in str(exc):
+            raise RuntimeError(
+                "Your custom cover text is too long to fit on two lines at the fixed "
+                "title size. Shorten it and try again."
+            ) from exc
+        raise
+    # Replace atomically so repeated regenerations always refresh the existing
+    # cover file cleanly, even while the gallery still displays the prior image.
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="instagram-cover-", suffix=".png", dir=output_dir, delete=False
+        ) as temporary:
+            temp_path = Path(temporary.name)
+        image.save(temp_path, format="PNG", optimize=True)
+        os.replace(temp_path, output_path)
+    finally:
+        if temp_path and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+    metadata = {
+        "provider": "SRT theme analysis + transcript-based title + local reel-poster-generator renderer",
+        "style_id": POSTER_STYLE_ID,
+        "style_version": 4,
+        "openai_text_model": OPENAI_RESPONSE_MODEL,
+        "openai_image_model": None,
+        "generation_number": generation_number,
+        "headline": headline,
+        # The user's own cover text, or "" when ChatGPT wrote the title.
+        "custom_text": custom_text,
+        "clip_theme": clip_theme,
+        "design_mood": mood,
+        "headline_model": headline_model,
+        "source_video": str(source),
+        "source_frame_seconds": round(timestamp, 3),
+        "speaker_face_detected": face_found,
+        "speaker_eyes_visible_estimate": frame_quality.get("eyes_visible", 0),
+        "speaker_gesture_hint": frame_quality.get("gesture_hint", False),
+        "frame_selection_note": (
+            "Speaker-centered portrait crop. A new cover uses the best of the top speaker "
+            "frames (the one-second clip-poster frame when the speaker is visible there); "
+            "each regenerate moves to the next of the top 3. Eye and gesture cues are "
+            "computer-vision estimates."
+        ),
+        # 1-based position of this frame among the top speaker frames, and the
+        # timestamps (seconds in the source video) of those options.
+        # A title-only regenerate keeps the frame, so it keeps these too.
+        "speaker_frame_rank": frame_quality.get("frame_rank", previous.get("speaker_frame_rank")),
+        "speaker_frame_options": frame_quality.get(
+            "frame_options", previous.get("speaker_frame_options")
+        ),
+        "speaker_frame_preserved": True,
+        # Chin-to-logo-badge check: zoom > 1 means the photo was zoomed in (top
+        # edge fixed) to bring the chin toward the badge; skipped with no face.
+        "chin_badge_reframe": reframe_info,
+        "resolution": [WIDTH, HEIGHT],
+        "cover_path": str(output_path),
+    }
+    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+    _progress(progress_cb, 100, "Instagram cover is ready")
+    return {**metadata, "output_dir": str(output_dir)}

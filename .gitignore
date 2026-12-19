@@ -1,0 +1,23 @@
+# User data and downloaded runtimes
+runtime/
+projects/
+outputs/
+design_feedback/
+carousel_exports/
+*.log
+*.trim-working.*
+
+# Credentials
+.env
+.env.*
+!.env.example
+openai_api_key.txt
+
+# Python build/cache files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Private history, kept on this computer only
+CHANGELOG.md

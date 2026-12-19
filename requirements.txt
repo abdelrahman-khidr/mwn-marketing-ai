@@ -1,0 +1,12 @@
+faster-whisper
+yt-dlp[default]
+huggingface_hub
+numpy>=2,<3
+Pillow
+arabic-reshaper
+python-bidi
+pysubs2>=1.7,<2
+imageio-ffmpeg
+opencv-python-headless>=4.12,<5
+PySide6-Essentials<7
+PySide6-Addons<7

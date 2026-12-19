@@ -1,0 +1,17 @@
+Tabler Icons
+Source: https://github.com/tabler/tabler-icons
+License: MIT; see LICENSE in this directory.
+
+The PNG files are raster renders of the corresponding Tabler outline SVGs.
+The SVGs were recolored to black for this application.
+
+Application action mapping:
+preview  -> player-play
+captions -> subtitles
+cover    -> photo
+post     -> message-2
+edit     -> pencil
+copy     -> copy
+delete   -> trash
+download -> download
+publish  -> send
