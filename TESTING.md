@@ -14,7 +14,7 @@ $python = ".\runtime\python\python.exe"
 & $python -m mypy
 ```
 
-The suite (454 tests) covers:
+The suite (457 tests) takes 2–4 minutes and covers:
 - the 10 Takeaways carousel (`tests/test_takeaways.py`, ChatGPT mocked):
   - one request making 11 1080 × 1080 slides;
   - a wrong point count rejected;
@@ -77,7 +77,7 @@ The suite (454 tests) covers:
   - Arabic lines at the same size;
   - long cues never shrunk by the fallback renderer;
 - the clip end buffer (`tests/test_end_buffer.py`, real "Humanity #2" endings): up to 3 s after the last word, stopping where the audio shows the speaker resuming, falling back to the next word's start, the full buffer at the end of a talk, and the last caption held over the buffer;
-- story clips (`tests/test_story_clips.py`, 47 tests, examples from "Stories of the Prophet #8" and "Humanity #2"):
+- story clips (`tests/test_story_clips.py`, 59 tests, examples from "Stories of the Prophet #8" and "Humanity #2"):
   - the compact talk text: `ID text` lines with 15 s time markers, punctuation-only units left out, and the same system text for every talk;
   - story-map validation: unknown IDs, parts out of order, overlapping stories;
   - clip choice: whole story or beat, clips outside their story, no padding into the next story, edges only moving outward, duplicates;
@@ -85,7 +85,7 @@ The suite (454 tests) covers:
   - each deterministic gate: a clip starting on a translation, ending inside a recitation or before its translation, an untranslated closing dua, honorifics allowed;
   - the gate-and-criteria scoring: a ruling cut before its condition, uncertain G3 flagged, borderline scores flagged;
   - the whole route with mocked ChatGPT answers: exactly one request; the "who is he" check only for selected clips, with G5 on failure; fallback to local-only windows; no local model for the whole-talk request;
-  - post copy from the story request: a draft that passes the post checks needs no extra request, a failing draft (or a window-route clip) gets its own request;
+  - no post copy in the story request or while rendering (2.9.6): post text is requested only for the clip the user chooses;
   - the cheaper model (`gpt-6.2-sol`), and a model change re-running the analysis instead of reusing the cache;
   - OpenAI token logging, without transcript text;
 - the analysis backend switch (ChatGPT with a key, local Qwen without one or after a failed request) in `tests/test_analysis_backend.py`;
@@ -105,28 +105,34 @@ It also covers portable paths, project path rebasing, atomic manifest writes and
 
 ## Manual integration checks
 
-1. Start with `MWN.vbs`; confirm the window opens and reports the missing Whisper model if setup was skipped.
+1. On a new folder, run `Install.bat`: confirm it shows steps 1/7 to 7/7 with progress bars, ends with "Setup is complete" and opens the app. Close it and start it with `MWN.vbs`.
 2. Transcribe a public short YouTube video; confirm `.txt`, timestamped `.txt`, and `.srt` output.
-3. With local Qwen3 and `OPENAI_API_KEY` configured, create multiple clips; confirm post text is generated after each clip renders, with a distinct caption and 5–10 relevant hashtags saved in the project manifest.
+3. With `OPENAI_API_KEY` configured, create multiple clips; confirm the gallery opens with no covers or post text. Press **Post text** on two clips and confirm each gets a distinct caption and 5–10 relevant hashtags, saved in the project manifest. Press **Prepare post** on another and confirm it gets a cover and post text.
 4. In a saved project, regenerate post text for multiple clips; confirm each gets a distinct caption and 5–10 topic hashtags, then confirm Copy post text includes both.
-5. Edit post text, save it, reopen the project, and confirm the card preview, copy action, and exported clip kit contain the saved caption and hashtags.
-6. Reopen the saved project, re-transcribe and edit a clip's captions and trim it in **Edit clip**, and export a clip kit. Confirm clip cards have no separate Preview or Captions button.
+5. Edit post text, save it, reopen the project, and confirm the card preview and **Copy post** contain the saved caption and hashtags.
+6. Reopen the saved project, re-transcribe and edit a clip's captions and trim it in **Edit clip**. Press **Save cover** and **View in folder** and confirm File Explorer selects the right file.
 7. With `OPENAI_API_KEY` configured, regenerate a cover; verify it is 1080×1920 and that video frames remain local.
 8. Transcribe a talk that alternates Arabic recitation and English; confirm recited Arabic appears in Arabic script and English stays English.
-9. Confirm the Create page has no "AI caption cleanup" option, the Create/Redo clips dialog lists only "Longer clips" and "Random caption styles", and the Clip editor button reads "Re-transcribe".
+9. Confirm the Create page has no "AI caption cleanup" option, the Create clips / Find more clips dialog lists only "Longer clips" and "Random caption styles", and the Clip editor button reads "Re-transcribe".
 10. Render a clip with Arabic and mixed captions; confirm Arabic letters are joined, mixed lines read in the right order, and captions sit above the Reel controls.
 11. **Transcript-only projects:**
     1. Transcribe with "Create Instagram clips" off. Confirm the project appears on the Projects page as "Transcript · no clips yet", and that the studio shows the transcript with working **Transcript** menu entries.
     2. Press **Create clips**. Confirm the video downloads, clips render and the gallery opens.
     3. While it runs, confirm in Task Manager that no Python process holds Whisper's memory (about 1–2 GB) and that `runtime/performance.log` records `"whisper_loaded": false`.
-12. **Story clips (OpenAI key set):** Redo clips on "Humanity of the Prophet PBUH #2". Confirm `story_map.json` appears next to `thought_units.json` with readable stories, that `transcript.highlights.json` shows `"route": "story map"` and `gate_rejections`, and that each clip starts at its story's set-up and ends after its payoff. A clip with "NEEDS REVIEW" on its card lists the reasons under the badge. The analysis sends the transcript to OpenAI once and also writes the post text (estimated 6,500–9,000 tokens for a 10-minute talk, plus about 1,500–2,000 for each final clip that opens on "he/she"). Check the real figure in `runtime/openai_usage.log`. Label `story_clips` is the analysis; a `clip_social_post` line means a draft failed its checks and the clip needed its own post request. Compare the post text quality with earlier projects.
+12. **Story clips (OpenAI key set):** press **Find more clips** on "Humanity of the Prophet PBUH #2". Confirm `story_map.json` appears next to `thought_units.json` with readable stories, that `transcript.highlights.json` shows `"route": "story map"` and `gate_rejections`, and that each clip starts at its story's set-up and ends after its payoff. A clip with "NEEDS REVIEW" on its card lists the reasons under the badge. The analysis sends the transcript to OpenAI once. Check the real token use in `runtime/openai_usage.log`: label `story_clips` is the analysis, and `clip_social_post` appears only after pressing **Post text** or **Prepare post**.
 13. **Find more clips:** on a project with clips, press **Find more clips**. Confirm the message says all existing clips are kept, the analysis runs again (not instantly from cache), every old clip, cover and edit is still there afterwards, and new clips are added with higher "Instagram Reel" numbers. The status line says how many new clips were added (or that none were and all were kept).
 14. **Edit clip:** open it on a clip. Check that the highlighted caption follows playback and that double-clicking a caption plays it. Save a trim alone (fast, same look), then a caption edit with a trim (re-render). Check that the window reloads the new clip and the gallery card updates. Untick **New random caption style**, edit a caption and save: the clip keeps its colors. Tick it and save a trim: the button reads "Save trim and re-render" and the colors change. With nothing edited and the box ticked, the button reads "Re-render in a new style" and works. Unticked, it's greyed out. Each save ends with a "Clip saved" pop-up, or "Clip not saved" with the reason. After a new-style re-render the clip plays by itself from the start. After a save that keeps the style it does not. Search the captions (Ctrl+F) for a word. Check the "x of y" count, that Enter/Shift+Enter move between matches, and that the video jumps to each one.
 15. **Switch project:** in the studio, open **Switch project ▾**. Type part of another project's title (try it without accents), use ↑/↓ and Enter, and check that project's clips or transcript open. Esc and clicking elsewhere close the list, and pressing the button again while it's open closes it without reopening.
+16. **10 Takeaways:** on a talk, open **10 Takeaways** and generate the post (one paid request, confirmed first). Edit a slide, then use **Shuffle style** and **Previous style**, and confirm the text stays the same and no request is logged. Check the PNGs with **Open slides folder**.
+17. **Publish:** with `INSTAGRAM_ACCESS_TOKEN` set, publish a clip you really want to post and confirm the link is saved. Published Reels are public immediately.
 
 `tests/tools/analysis_runs.py OUT_DIR [--runs N] [--lengths 60,90] [--talk NAME]` runs the real clip analysis on saved talks and records clips, `considered`, gate rejections and OpenAI tokens per run, without writing to `projects/`. It costs tokens: agree the run size with the user first. On 2026-11-25 the full 7-talk × 3 × 2 batch used up the API limit after 29 runs.
 
 Online integrations and model inference require credentials, network, model files, and suitable hardware. Record unavailable checks instead of treating them as passed.
+
+## Setup verification record (2026-12-18)
+
+On the RTX 3050 laptop, `install.ps1` finished all seven steps in a folder where the parts were already present. The Python and Ollama download and unpacking steps were run from scratch against a local web server; a damaged ZIP, an unreachable server and a missing model each stopped setup with a clear message. Not run: a complete first-time setup over the internet with this version of the script, and a connection dropped partway through a download.
 
 ## Optimization verification record (2026-11-08)
 
@@ -146,7 +152,6 @@ On the rebuild machine, compileall, all 8 unit tests, `pip check`, Ruff format,
 Ruff lint, and Mypy passed. Smoke checks also passed for service imports and
 hidden Tk startup, CPU Whisper model loading and silence inference, a local
 Ollama structured-response request, and an FFmpeg 9:16 render from synthetic
-video. A public YouTube download and an OpenAI request were not run. The portable
-Python installer could not complete on this machine because Windows denied
-access to per-user uninstall registry keys; the installed `.venv` works here
-but depends on this machine's base Python installation.
+video. A public YouTube download and an OpenAI request were not run. Setup
+used Python's `.exe` installer then, which could not complete on that machine.
+Since 2.9.47 setup unpacks python.org's portable ZIP instead.

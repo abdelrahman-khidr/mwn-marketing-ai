@@ -1,45 +1,94 @@
 # MWN Marketing AI
 
-A portable Windows desktop app for local YouTube transcription and transcript-based Instagram clip creation.
+A portable Windows desktop app that turns YouTube talks into transcripts, captioned Instagram clips, reel covers, post text and "10 Takeaways" carousels. It was built for the Muslim Wellness Network and handles talks that mix English and Arabic.
 
-## Features
+Transcription, captions and video rendering run on your own computer. ChatGPT chooses the clips and writes the text when you add an OpenAI API key.
 
-- Transcribe public YouTube videos with Faster Whisper Large v3 Turbo. Choose the original language or translation to English.
-- Keep every caption in the language actually spoken. With Auto-detect, the language is re-detected every 30 seconds, and Arabic sentences that come out as Latin transliteration or invented English are re-transcribed in Arabic. A caption never mixes Arabic and Latin writing.
-- Save clean, timestamped, and SRT transcripts under `outputs/transcripts`.
-- Correct Whisper's common mishearings of hadith terms ("synod" → "sanad", "Ibn Hibbani" → "Ibn Hibban") in transcripts and captions. Add your own corrections as `wrong => right` lines in `runtime/glossary.txt`.
-- Choose clips with ChatGPT when `OPENAI_API_KEY` is set (whole stories from a story map, checked with Islamic-content gates), or with an installed local Qwen3 model served by project-local Ollama otherwise. `Install.bat` installs that model (`qwen3.5:4b`); the app itself never downloads models. Captions keep Whisper's text; the optional AI caption cleanup was removed in 2.8.20.
-- Render up to five non-overlapping 9:16 clips with burned-in captions (libass, with correct Arabic shaping) of at most seven words per cue, poster frames, and ChatGPT-written clip-specific social copy with 5–10 transcript-grounded hashtags. The review gallery opens as soon as the clips render; post text finishes in the background and can be regenerated for saved clips. The default duration is 30–60 seconds; the longer option allows up to 120 seconds (90 until 2.8.15). Only excerpts scored at least 60% are selected. From 2.9.25, new clips get a **professional caption style**: bold Segoe UI text with a thin dark outline or soft shadow, or on a calm box, with one accent colour on the spoken word or on one key word. There's no neon or glow. Since 2.9.26 there are 111 checked colour combinations:
-- **Text:** white, ivory, soft gold, ice, blush and mint-white text.
-- **Boxes:** 13 boxes, from smoke, charcoal and the logo's navy to burgundy, plum, forest, slate, royal, espresso, white, ivory and gold.
-- **Accents:** 16 accent colours, each used only where it passes the contrast and colour-blind checks.
+## What it does
 
-Clips made earlier keep their look.
-- Every transcription is saved as a project, with or without clips. The **Clip / Transcription Studio** shows the project's Whisper transcript, links to its transcript files, and opens a transcript of each clip's time range.
-- **Create clips** works on any project, including one transcribed without clips; for those, the video is downloaded first. **Find more clips** (formerly Redo clips) keeps every clip the project has and adds new ones: ChatGPT is told which moments are already clipped and looks for others. Each run keeps every clip that passes the checks, up to 15; nothing is ever deleted. Neither runs Whisper: clips are cut from the saved transcript, in a separate process that never loads Whisper, so the local AI model gets the memory.
-- Reopen projects, regenerate or edit post copy, watch, trim and edit a clip's captions in one window with **Edit clip** (video and captions side by side, 2.9.9, with a caption search box), jump between projects from the studio with the searchable **Switch project** list, export a clip kit, regenerate reel covers, and save a clip's cover image on its own ("Save cover" puts `<clip> - cover.png` next to the clip and opens File Explorer on it).
-- **10 Takeaways** (2.9.20): a studio section that turns a Jumu'ah talk into an 11-slide Instagram carousel in MWN's "10 Takeaway Points" format. Slide 1 names the talk; slides 2–11 give one key takeaway each, and a matching caption is written from the slides. One ChatGPT request reads the transcript once. After that you can edit the text on any slide (it's redrawn locally) or regenerate any slide, which uses one of ChatGPT's saved alternatives without a new request. Slides are 1080 × 1080 PNGs in the project's `takeaways` folder. The app designs the slides' look itself, within the same layout and the masjid logo's colours: **Shuffle style** gives every slide a new look for free, and **Previous style** goes back (2.9.23). ChatGPT only writes the text.
-- Compose 1080×1920 covers locally from a saved video frame and the supplied logo. Optional OpenAI cover titles use the clip SRT; the video frame is not uploaded. Covers and post text are never made automatically: press **Cover** or **Post text** on a clip you want to publish (2.9.6), or **Prepare post** to create both at once (2.9.7).
+### Transcripts
 
-Transcription, captions and video rendering run locally. Initial setup and YouTube downloads need internet access. Clip analysis (with a key), social post and cover-title generation use an OpenAI API key and send transcript text to OpenAI; video frames and rendered media are not uploaded. Cover headlines and social copy are editorial suggestions and need human review.
+- Transcribes public YouTube videos with Whisper Large v3 Turbo, in the original language or translated to English.
+- Keeps every caption in the language actually spoken. With Auto-detect, the language is checked again every 30 seconds, and Arabic that comes out in Latin letters or as invented English is transcribed again in Arabic.
+- Saves clean, timestamped and SRT transcripts.
+- Corrects common mishearings of hadith terms ("synod" → "sanad"). Add your own as `wrong => right` lines in `runtime/glossary.txt`.
+- Saves every transcription as a project, with or without clips.
+
+### Clips
+
+- **Choosing clips:** ChatGPT reads the whole talk once and picks complete stories or teaching moments, checked against Islamic-content rules such as complete quotes, translations and the speaker's meaning. Without an OpenAI key, or if the request fails, the local AI model `qwen3.5:4b` chooses them instead.
+- **Length and number:** clips are normally 30–60 seconds, or up to 120 with **Allow longer clips**. With ChatGPT, a run keeps every clip that passes the checks, up to 15. Only clips scoring at least 60 are kept, and borderline ones are marked **NEEDS REVIEW**.
+- **Stitched clips:** ChatGPT may join the strongest parts of one story, always in the order they were spoken. These are always marked for review.
+- **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
+- **Caption styles:** clean, professional styles in 111 tested colour combinations, or one classic white style.
+- **Find more clips** looks for moments that aren't clipped yet and adds them. It never deletes the clips you have.
+- **Edit clip** opens the video, trim controls and captions in one window, with a caption search.
+
+### Posting
+
+Covers and post text are made only when you ask for them, so you don't pay for clips you won't use.
+
+- **Cover** makes a 1080 × 1920 cover from a video frame and the logo, with your own text or a ChatGPT title. **Save cover** saves the image next to the clip.
+- **Post text** writes a caption with 5–10 hashtags based on what is said in the clip. You can also write or edit it yourself.
+- **Prepare post** makes the cover and the post text together.
+- **Publish** posts the clip to Instagram as a Reel. It needs a one-time setup: see [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md).
+
+### 10 Takeaways
+
+Turns a talk into an 11-slide Instagram carousel (1080 × 1080): a title slide, ten key takeaways and a matching caption.
+
+- One ChatGPT request reads the transcript and writes the text. Every slide can be edited, and changes are redrawn on your computer.
+- The app draws the designs itself, in the masjid logo's colours. **Shuffle style** gives the whole carousel a new look for free, and **Previous style** goes back.
+- **Refine with ChatGPT** is optional. It sends a small picture of the cover slide to ChatGPT, which adds an ornament to the design.
+- **Report design** records what you don't like, so later shuffles avoid it.
 
 ## Install and run
 
-1. Run `Install.bat` once. Setup downloads project-local Python 3.13, Ollama, Python packages (with Deno and, on NVIDIA computers, the graphics libraries), the Whisper model, and the local AI model `qwen3.5:4b` (about 3 GB). Every part is required: setup stops if one fails, and running `Install.bat` again continues. Allow about 20 GB of free space.
-2. Start the app with `MWN.vbs`.
-3. Local clip scoring (without an OpenAI key, or when ChatGPT fails) uses `qwen3.5:4b`, which setup installs under `runtime/ollama-models`. See [MODELS_AND_MEDIA.md](MODELS_AND_MEDIA.md).
-4. To generate social post text and cover titles, configure the `OPENAI_API_KEY` Windows user environment variable and restart the app. API use may incur charges. See [ENVIRONMENT.md](ENVIRONMENT.md).
+You need Windows 10 or 11, an internet connection and about 20 GB of free space. An NVIDIA graphics card makes transcription faster but isn't required.
 
-The installer creates fresh `projects` and `outputs` folders and does not import project data, transcripts, settings, or models from older installations. Existing data stays in its original location. The former plaintext key file is excluded.
+1. Download this repository (**Code → Download ZIP**) and unzip it where you want to keep the app.
+2. Run `Install.bat` once. It goes through seven numbered steps, with progress bars for the large downloads:
+   1. Python 3.13
+   2. Ollama, which runs the local AI model
+   3. The app's Python packages and Deno
+   4. NVIDIA graphics libraries, on computers with an NVIDIA card
+   5. The Whisper model (1.5 GB)
+   6. The local AI model `qwen3.5:4b` (about 3 GB)
+   7. A final check that everything works
+3. The app opens when setup finishes. After that, start it with `MWN.vbs`.
+4. To use ChatGPT, add your OpenAI API key as the Windows user environment variable `OPENAI_API_KEY` and restart the app. OpenAI charges for use. See [ENVIRONMENT.md](ENVIRONMENT.md).
 
-## Data locations
+Every step is required. If one fails, setup stops with a message; run `Install.bat` again and it skips the parts that are already done.
 
+Everything is installed inside the app's folder. The models aren't in this repository: setup downloads them from their official sources.
+
+### What works without an OpenAI key
+
+Transcription, clips chosen by the local model, captions, the clip editor, covers with your own text, post text you write yourself, and publishing. Post text and cover titles written by ChatGPT, and the 10 Takeaways text, need a key.
+
+## Privacy
+
+- Videos, clips and covers stay on your computer unless you press **Publish**, which uploads that clip and its caption to Instagram.
+- With an OpenAI key, transcript text is sent to OpenAI for choosing clips, post text, cover titles and takeaways. The only picture ever sent is the small cover slide for **Refine with ChatGPT**.
+- AI-written text and clip choices are suggestions. Check them before you publish, especially religious wording.
+
+## Where your data is
+
+- `projects/`: source videos, clips, captions, covers and takeaways.
 - `outputs/transcripts/`: transcript files.
-- `projects/`: source videos, manifests, clips, captions, caches, and covers.
-- `runtime/`: project-local Python, Ollama, Whisper model, temporary files, logs, and caches.
+- `design_feedback/`: your design reports, created the first time you use **Report design**.
+- `runtime/`: Python, Ollama, the models, settings, temporary files and logs.
 
-Move or back up the whole folder to keep the app and its data together.
+None of these folders are uploaded to GitHub. Move or back up the whole app folder to keep everything together. A new installation starts empty and doesn't import projects from another copy.
 
-## Project structure and development
+## More documentation
 
-See [ARCHITECTURE.md](ARCHITECTURE.md), [DEVELOPMENT.md](DEVELOPMENT.md), [TESTING.md](TESTING.md), [ENVIRONMENT.md](ENVIRONMENT.md), and [MODELS_AND_MEDIA.md](MODELS_AND_MEDIA.md).
+| Guide | What it covers |
+|---|---|
+| [ENVIRONMENT.md](ENVIRONMENT.md) | API keys, and what is sent online |
+| [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md) | Setting up the Publish button |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | How the code is organised |
+| [SEMANTIC_CLIP_PIPELINE.md](SEMANTIC_CLIP_PIPELINE.md) | How clips are chosen |
+| [MODELS_AND_MEDIA.md](MODELS_AND_MEDIA.md) | AI models, speech recognition, captions and video |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | Working on the code |
+| [TESTING.md](TESTING.md) | Automated and manual checks |

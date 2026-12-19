@@ -2,11 +2,15 @@
 
 ## Optional OpenAI API credential
 
-Social post generation and reel-cover headline analysis require an OpenAI API key and may incur API charges. The app reads `OPENAI_API_KEY` from its process environment. It does not load `.env` files or plaintext key files.
+ChatGPT clip selection, post text, cover titles and the 10 Takeaways text require an OpenAI API key and incur API charges. Without a key, the local AI model chooses the clips, and covers can still use your own text. The app reads `OPENAI_API_KEY` from its process environment. It does not load `.env` files or plaintext key files.
 
 For a temporary PowerShell session, set `$env:OPENAI_API_KEY` before launching `MWN.vbs`. For normal desktop use, add `OPENAI_API_KEY` as a Windows user environment variable and restart the app. Keep the value private; do not paste it into project files, logs, screenshots, or shared archives.
 
-`.env.example` documents the variable name only. The former `openai_api_key.txt` was not copied from the source project.
+`.env.example` lists the variable names only; the app does not read it.
+
+## Optional Instagram token
+
+The **Publish** button reads `INSTAGRAM_ACCESS_TOKEN`, set the same way. It lasts 60 days. `INSTAGRAM_USER_ID` and `INSTAGRAM_GRAPH_VERSION` are optional. See [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md).
 
 ## Automatically configured paths
 
@@ -21,4 +25,17 @@ Do not set these manually unless diagnosing an installation. User transcripts an
 
 ## Network and local processing
 
-YouTube media is downloaded for transcription. The Whisper model and software are downloaded by setup. With `OPENAI_API_KEY` set, clip selection sends the talk's transcript text once to OpenAI (ChatGPT), and the same request writes each clip's post copy; without a key, or if that request fails, clip selection uses the local Ollama service. There is no AI caption cleanup (removed in 2.8.20). When a drafted post fails its checks, social post generation sends each selected clip's transcript, talk title, and clip context to OpenAI after the clip renders; regenerating post text sends that clip's transcript and context again. Cover theme/title generation sends transcript text (capped at 6,000 characters). Video frames and rendered media are not uploaded by this app.
+Transcription, captions, rendering and slide drawing run on this computer. These actions use the internet:
+
+| Action | What is sent, and where |
+|---|---|
+| Setup | Nothing personal; downloads from python.org, GitHub (Ollama), PyPI, Hugging Face (Whisper) and Ollama's model library |
+| Transcribe, or create clips for an audio-only project | The video's address, to YouTube |
+| Create clips / Find more clips, with a key | The talk's transcript, once, to OpenAI. Sometimes one or two short follow-up requests to confirm who an opening "he" is. Talks over 120,000 characters are sent in parts |
+| **Post text** | That clip's transcript, the talk title and the clip's lesson, to OpenAI |
+| **Cover** without your own text | That clip's transcript (at most 6,000 characters), to OpenAI |
+| **10 Takeaways** | The talk's transcript (at most 60,000 characters) and title, to OpenAI |
+| **Refine with ChatGPT** | A small picture of the cover slide, the talk topic and your direction, to OpenAI |
+| **Publish** | The finished clip and its caption, to Instagram |
+
+Covers and post text are never requested automatically (since 2.9.6). Without a key, or if the clip request fails, clips are chosen by the local Ollama model and nothing is sent to OpenAI for that step. Video frames are never sent to OpenAI. Token use is logged to `runtime/openai_usage.log`, without any text.

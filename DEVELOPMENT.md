@@ -4,22 +4,23 @@
 
 - Windows 10/11 for the full desktop experience and bundled runtime workflow.
 - Python 3.13 for the current dependency set. The app also uses tkinter, shipped with the portable Python that setup downloads.
-- Internet for initial setup, public YouTube downloads, and OpenAI social post or cover-title generation.
-- An OpenAI API key for the clip analysis (ChatGPT), and a locally installed Qwen3 Ollama model for the analysis without a key or when ChatGPT fails. An NVIDIA card is optional, but on computers that have one setup requires its libraries; CPU fallback is retained.
+- Internet for initial setup, public YouTube downloads, OpenAI requests, and publishing to Instagram.
+- Microsoft Edge (part of Windows) or Google Chrome, used in the background to draw the 10 Takeaways designs.
+- An OpenAI API key for the ChatGPT features (clip analysis, post text, cover titles, 10 Takeaways). Without a key, or when the clip request fails, clips are chosen by the local Qwen3 model that setup installs. An NVIDIA card is optional, but on computers that have one setup requires its libraries; CPU fallback is retained.
 
 ## Setup
 
-Run `Install.bat` for the portable runtime. It installs Python, Ollama, `requirements.txt`, Deno, the NVIDIA libraries (when there is an NVIDIA card), the Whisper Large v3 Turbo checkpoint and the `qwen3.5:4b` local model under `runtime/`. Every step is required and stops setup if it fails. It creates fresh project and output folders and does not copy data or models from older installations.
+Run `Install.bat` for the portable runtime. It installs Python, Ollama, `requirements.txt`, Deno, the NVIDIA libraries (when there is an NVIDIA card), the Whisper Large v3 Turbo checkpoint and the `qwen3.5:4b` local model under `runtime/`. Every step is numbered and required, and stops setup if it fails. If you add a step to `install.ps1`, update `$StepCount`. It creates fresh project and output folders and does not copy data or models from older installations.
 
-Development uses the same project-local Python as the app (`runtime\python`); there is no separate virtual environment. Install the check tools once with `.\runtime\python\python.exe -m pip install -r requirements-dev.txt` (Ruff, Mypy). Do not commit `runtime/`, `projects/`, `outputs/`, credentials, logs, or generated media.
+Development uses the same project-local Python as the app (`runtime\python`); there is no separate virtual environment. Install the check tools once with `.\runtime\python\python.exe -m pip install -r requirements-dev.txt` (Ruff, Mypy). Do not commit `runtime/`, `projects/`, `outputs/`, `design_feedback/`, credentials, logs, or generated media; `.gitignore` covers them.
 
 ## Change guidelines
 
 - Keep project-owned caches and data beneath `PROJECT_DIR` using `mwn_app.config`.
 - Keep Tk work on the UI thread; send long work to the worker or a background thread and report progress through existing callbacks.
-- Keep clip analysis local. Only `install.ps1` downloads the Ollama model; do not add a model pull to the app, or a heuristic score fallback.
+- Keep the local clip analysis working as the fallback for ChatGPT. Only `install.ps1` downloads the Ollama model; do not add a model pull to the app, or a heuristic score fallback.
 - Preserve the timestamp and transcript evidence when changing clip ranking or captions.
-- OpenAI API calls must remain transcript-bounded and free of image uploads; a social-post API failure must not discard a rendered clip. Never log the API key.
+- OpenAI API calls must remain transcript-bounded and never upload video frames. The one image allowed is the small cover slide for **Refine with ChatGPT**, after the user confirms. Make covers and post text only when the user asks for them. A social-post API failure must not discard a rendered clip. Never log the API key.
 - Keep legacy manifest fields and relative project path handling stable.
 - Update the focused unit tests and `CHANGELOG.md` (kept locally, not in the repository) when changing user workflows.
 

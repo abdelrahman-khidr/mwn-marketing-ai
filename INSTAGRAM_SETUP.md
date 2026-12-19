@@ -42,8 +42,8 @@ Optional variables:
 
 ## Publishing
 
-1. Open a project in **Clip Studio**.
-2. Check the clip's post text (use **Edit post** if needed). Instagram allows up to 2,200 characters and 30 hashtags.
+1. Open a project in the **Clip / Transcription Studio**.
+2. Check the clip's post text. If it has none yet, press **Post text** to have ChatGPT write it, or **Edit post** to write it yourself. Instagram allows up to 2,200 characters and 30 hashtags.
 3. Click **Publish** on the clip card and confirm. The app uploads the video, waits while Instagram processes it, and publishes it. This usually takes under a minute or two.
 4. When it's done, the app shows the Reel's link and saves it in the project.
 
