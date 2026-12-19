@@ -34,14 +34,15 @@ function Download($url, $path) {
     if (-not (Test-Path -LiteralPath $path)) {
         $partial = "$path.download"
         Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
-        Invoke-WebRequest -Uri $url -OutFile $partial
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $partial
         Move-Item -LiteralPath $partial -Destination $path -Force
     }
 }
 
 Write-Host "MWN Marketing AI portable setup" -ForegroundColor Magenta
 Write-Host "All application files and data will be stored in: $Project"
-Write-Host "This setup downloads Python, app packages, Ollama, and Whisper into this folder."
+Write-Host "This setup downloads Python, app packages, Ollama, Whisper, and the local AI model into this folder."
+Write-Host "Every part is required: setup stops if one fails. Run Install.bat again to continue where it stopped."
 
 # Python comes from python.org's portable ZIP, not the .exe installer. The .exe
 # allows one copy of each version per Windows user, so it refuses to install
@@ -84,7 +85,8 @@ if (-not (Test-Path -LiteralPath $ollamaExe)) {
 }
 $hasAmdGpu = $false
 try { $hasAmdGpu = [bool]((Get-CimInstance Win32_VideoController).Name -match "AMD|Radeon") } catch {}
-if ($hasAmdGpu -and -not (Test-Path -LiteralPath (Join-Path $OllamaDir "ggml-hip.dll"))) {
+$hasRocm = [bool](Get-ChildItem -LiteralPath $OllamaDir -Filter "ggml-hip.dll" -Recurse | Select-Object -First 1)
+if ($hasAmdGpu -and -not $hasRocm) {
     $rocmZip = Join-Path $TempDir "ollama-windows-amd64-rocm.zip"
     Download "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64-rocm.zip" $rocmZip
     Expand-Archive -LiteralPath $rocmZip -DestinationPath $OllamaDir -Force
@@ -95,19 +97,63 @@ if ($hasAmdGpu -and -not (Test-Path -LiteralPath (Join-Path $OllamaDir "ggml-hip
 Step "Installing app components into the project folder"
 Run $Python @("-m", "pip", "install", "--upgrade", "pip")
 Run $Python @("-m", "pip", "install", "--upgrade", "-r", (Join-Path $Project "requirements.txt"))
-try { Run $Python @("-m", "pip", "install", "--upgrade", "deno") }
-catch { Write-Host "Optional Deno component was skipped: $_" -ForegroundColor Yellow }
+Run $Python @("-m", "pip", "install", "--upgrade", "deno")
 
 $hasNvidia = $false
 try { $hasNvidia = [bool]((Get-CimInstance Win32_VideoController).Name -match "NVIDIA") } catch {}
 if ($hasNvidia) {
     Step "Installing project-local NVIDIA acceleration libraries"
-    try { Run $Python @("-m", "pip", "install", "--upgrade", "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*") }
-    catch { Write-Host "GPU libraries failed; the app will use CPU fallback. $_" -ForegroundColor Yellow }
+    Run $Python @("-m", "pip", "install", "--upgrade", "nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*")
+} else {
+    Write-Host "No NVIDIA graphics card found, so its libraries are not needed."
 }
 
 Step "Downloading Whisper Large v3 Turbo into the project folder"
 Run $Python @((Join-Path $Project "mwn_marketing_ai.py"), "--download-model")
+
+# The app falls back to this model when ChatGPT is not available. Download it
+# through a temporary server on a free port: the app's usual port (11435) may
+# belong to another copy of the app, and the model would land in that folder.
+$LocalModel = "qwen3.5:4b"
+Step "Downloading the local AI model ($LocalModel, about 3 GB) into the project folder"
+$listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$port = $listener.LocalEndpoint.Port
+$listener.Stop()
+$env:OLLAMA_HOST = "127.0.0.1:$port"
+$server = Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput (Join-Path $TempDir "ollama-setup.out.log") `
+    -RedirectStandardError (Join-Path $TempDir "ollama-setup.log")
+try {
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 60 -and -not $ready; $attempt++) {
+        if ($server.HasExited) { break }
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port" -TimeoutSec 2 | Out-Null
+            $ready = $true
+        } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $ready) { throw "Ollama did not start. See runtime\temp\ollama-setup.log, then run Install.bat again." }
+    # An interrupted pull continues where it stopped, so a dropped connection is worth a retry.
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        & $ollamaExe pull $LocalModel
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($attempt -lt 3) { Write-Host "The download stopped; trying again..." -ForegroundColor Yellow }
+    }
+    $tags = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/tags" -TimeoutSec 30
+    if (@($tags.models | ForEach-Object { $_.name }) -notcontains $LocalModel) {
+        throw "The local AI model could not be downloaded. Check the internet connection and run Install.bat again."
+    }
+} finally {
+    if (-not $server.HasExited) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
+}
+
+Step "Checking the installation"
+Push-Location $Project
+try {
+    Run $Python @("-c", "import faster_whisper, yt_dlp, PySide6, cv2, pysubs2, PIL, imageio_ffmpeg, bidi, arabic_reshaper, deno; from mwn_app.transcription import model_ready; raise SystemExit(0 if model_ready() else 1)")
+} finally { Pop-Location }
+Write-Host "Python, app packages, Ollama, Whisper, and the local AI model are all installed."
 
 Write-Host ""
 Write-Host "Setup is complete. Start the app with MWN.vbs in this folder." -ForegroundColor Green

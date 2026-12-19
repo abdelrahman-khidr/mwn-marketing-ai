@@ -277,8 +277,8 @@ def _ollama_model_candidates():
         )
     if not models:
         raise RuntimeError(
-            "No compatible Qwen3 model is installed in Ollama. The app will not download one. "
-            "Install qwen3.5:4b yourself (runtime\\ollama\\ollama.exe pull qwen3.5:4b), then retry."
+            "No compatible Qwen3 model is installed in Ollama. "
+            "Close the app, run Install.bat again to install qwen3.5:4b, then retry."
         )
     # When models fit equally, the newer Qwen generation is used first
     # (qwen3.5:4b before qwen3:4b: better picks in the 2026-11-14 comparison,

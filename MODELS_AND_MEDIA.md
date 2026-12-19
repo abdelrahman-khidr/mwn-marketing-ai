@@ -19,13 +19,9 @@ YouTube download (yt-dlp, original quality)
 
 ## Local AI model (Ollama)
 
-The app runs its own Ollama on `127.0.0.1:11435` with models in `runtime/ollama-models`. It never downloads a model. The server starts when the app window opens. If it has stopped by the time clips are created, the app starts it again before clip analysis. This happens, for example, when the separately installed Ollama desktop app auto-updates and its installer closes every `ollama.exe`. Logs: `runtime/ollama.log`.
+The app runs its own Ollama on `127.0.0.1:11435` with models in `runtime/ollama-models`. The app never downloads a model; `Install.bat` does. The server starts when the app window opens. If it has stopped by the time clips are created, the app starts it again before clip analysis. This happens, for example, when the separately installed Ollama desktop app auto-updates and its installer closes every `ollama.exe`. Logs: `runtime/ollama.log`.
 
-The local clip analysis (without an OpenAI key, or when ChatGPT fails) uses **`qwen3.5:4b`** (since 2.8.5), with thinking switched off per request. It is the only model installed. Install it with the project's Ollama:
-
-```powershell
-.\runtime\ollama\ollama.exe pull qwen3.5:4b
-```
+The local clip analysis (without an OpenAI key, or when ChatGPT fails) uses **`qwen3.5:4b`** (since 2.8.5), with thinking switched off per request. It is the only model installed. `Install.bat` downloads it (required since 2.9.48), through a temporary Ollama server on a free port so it always lands in this folder. Run `Install.bat` again if it is missing.
 
 - Any installed Qwen3-family model of at most 8B is accepted (names starting with `qwen3`, which includes `qwen3.5`). Models are ranked by fit to free RAM/VRAM, then the newer Qwen generation, then size. If none fits, the smallest is still used and Ollama places part of it in system memory. Models of other families are ignored even if installed.
 - `qwen3:4b`, the earlier model, was deleted on 2026-11-14 from both the app's Ollama and the system Ollama (about 2.3 GB each).

@@ -8,7 +8,7 @@ A portable Windows desktop app for local YouTube transcription and transcript-ba
 - Keep every caption in the language actually spoken. With Auto-detect, the language is re-detected every 30 seconds, and Arabic sentences that come out as Latin transliteration or invented English are re-transcribed in Arabic. A caption never mixes Arabic and Latin writing.
 - Save clean, timestamped, and SRT transcripts under `outputs/transcripts`.
 - Correct Whisper's common mishearings of hadith terms ("synod" → "sanad", "Ibn Hibbani" → "Ibn Hibban") in transcripts and captions. Add your own corrections as `wrong => right` lines in `runtime/glossary.txt`.
-- Choose clips with ChatGPT when `OPENAI_API_KEY` is set (whole stories from a story map, checked with Islamic-content gates), or with an installed local Qwen3 model served by project-local Ollama otherwise. The app never downloads Qwen models automatically. Captions keep Whisper's text; the optional AI caption cleanup was removed in 2.8.20.
+- Choose clips with ChatGPT when `OPENAI_API_KEY` is set (whole stories from a story map, checked with Islamic-content gates), or with an installed local Qwen3 model served by project-local Ollama otherwise. `Install.bat` installs that model (`qwen3.5:4b`); the app itself never downloads models. Captions keep Whisper's text; the optional AI caption cleanup was removed in 2.8.20.
 - Render up to five non-overlapping 9:16 clips with burned-in captions (libass, with correct Arabic shaping) of at most seven words per cue, poster frames, and ChatGPT-written clip-specific social copy with 5–10 transcript-grounded hashtags. The review gallery opens as soon as the clips render; post text finishes in the background and can be regenerated for saved clips. The default duration is 30–60 seconds; the longer option allows up to 120 seconds (90 until 2.8.15). Only excerpts scored at least 60% are selected. From 2.9.25, new clips get a **professional caption style**: bold Segoe UI text with a thin dark outline or soft shadow, or on a calm box, with one accent colour on the spoken word or on one key word. There's no neon or glow. Since 2.9.26 there are 111 checked colour combinations:
 - **Text:** white, ivory, soft gold, ice, blush and mint-white text.
 - **Boxes:** 13 boxes, from smoke, charcoal and the logo's navy to burgundy, plum, forest, slate, royal, espresso, white, ivory and gold.
@@ -25,9 +25,9 @@ Transcription, captions and video rendering run locally. Initial setup and YouTu
 
 ## Install and run
 
-1. Run `Install.bat` once. Setup downloads project-local Python 3.13, Ollama, Python packages, and the Whisper model. Allow several gigabytes for the runtime and model.
+1. Run `Install.bat` once. Setup downloads project-local Python 3.13, Ollama, Python packages (with Deno and, on NVIDIA computers, the graphics libraries), the Whisper model, and the local AI model `qwen3.5:4b` (about 3 GB). Every part is required: setup stops if one fails, and running `Install.bat` again continues. Allow about 20 GB of free space.
 2. Start the app with `MWN.vbs`.
-3. For local clip scoring (without an OpenAI key, or when ChatGPT fails), install `qwen3.5:4b` in the project's Ollama (`runtime\ollama\ollama.exe pull qwen3.5:4b`); models stay under `runtime/ollama-models`. The app will not pull a model automatically. See [MODELS_AND_MEDIA.md](MODELS_AND_MEDIA.md).
+3. Local clip scoring (without an OpenAI key, or when ChatGPT fails) uses `qwen3.5:4b`, which setup installs under `runtime/ollama-models`. See [MODELS_AND_MEDIA.md](MODELS_AND_MEDIA.md).
 4. To generate social post text and cover titles, configure the `OPENAI_API_KEY` Windows user environment variable and restart the app. API use may incur charges. See [ENVIRONMENT.md](ENVIRONMENT.md).
 
 The installer creates fresh `projects` and `outputs` folders and does not import project data, transcripts, settings, or models from older installations. Existing data stays in its original location. The former plaintext key file is excluded.
