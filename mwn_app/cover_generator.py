@@ -7,15 +7,12 @@ import os
 import re
 import subprocess
 import tempfile
-import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import openai_usage
-from .config import OPENAI_RESPONSE_MODEL, PROJECT_DIR
+from . import chatgpt, jobs
+from .config import PROJECT_DIR
 
 WIDTH, HEIGHT = 1080, 1920
 BRAND_TEAL = (82, 167, 178)
@@ -59,11 +56,6 @@ def _make_cover_brief(
     focus=(0.5, 0.4),
 ):
     """Identify the clip's core SRT theme, then make a matching cover title."""
-    api_key = _openai_api_key()
-    if not api_key:
-        raise RuntimeError(
-            "Cover title generation requires the OPENAI_API_KEY environment variable."
-        )
     # Send the complete clip transcript for theme accuracy. Clips are short; the
     # 6,000-character safety cap prevents unexpectedly large requests.
     compact = re.sub(r"\s+", " ", transcript).strip()
@@ -94,113 +86,10 @@ def _make_cover_brief(
         "required": ["theme", "headline"],
         "additionalProperties": False,
     }
-    request = urllib.request.Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(
-            {
-                "model": OPENAI_RESPONSE_MODEL,
-                "input": prompt,
-                "reasoning": {"effort": "low"},
-                "max_output_tokens": 256,
-                "store": False,
-                "text": {
-                    "format": {
-                        "type": "json_schema",
-                        "name": "clip_cover_brief",
-                        "strict": True,
-                        "schema": schema,
-                    }
-                },
-            }
-        ).encode("utf-8"),
-        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-        method="POST",
-    )
-    _progress(progress_cb, 12, "Analyzing the clip SRT theme and choosing its cover title")
-    payload = None
-    for attempt in range(2):
-        try:
-            with urllib.request.urlopen(request, timeout=90) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-            break
-        except urllib.error.HTTPError as exc:
-            try:
-                body = json.loads(exc.read().decode("utf-8", errors="replace"))
-                detail = body.get("error", {}).get("message", "Request rejected")
-            except Exception:
-                detail = "Request rejected"
-            if attempt == 0 and exc.code in (429, 500, 502, 503, 504):
-                _progress(progress_cb, 18, "Retrying temporary ChatGPT analysis issue…")
-                time.sleep(2)
-                continue
-            raise RuntimeError(
-                f"ChatGPT could not analyze this clip's SRT (HTTP {exc.code}): {detail[:240]}"
-            ) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if attempt == 0:
-                _progress(progress_cb, 18, "Retrying temporary connection issue…")
-                time.sleep(2)
-                continue
-            raise RuntimeError(f"Could not reach ChatGPT for clip theme analysis: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise RuntimeError(
-            "ChatGPT returned an invalid API response while analyzing this clip's SRT."
-        )
-    openai_usage.record("clip_cover_brief", OPENAI_RESPONSE_MODEL, payload)
-    if payload.get("error"):
-        api_error = payload["error"]
-        message = (
-            api_error.get("message", "The API returned an error.")
-            if isinstance(api_error, dict)
-            else str(api_error)
-        )
-        raise RuntimeError("ChatGPT cover analysis failed: " + message[:240])
-    if payload.get("status") not in (None, "completed"):
-        details = payload.get("incomplete_details") or {}
-        reason = details.get("reason") or payload.get("status") or "unknown response status"
-        raise RuntimeError(
-            f"ChatGPT did not finish the clip theme/title response ({reason}). Try regenerating the cover."
-        )
-    output_text = payload.get("output_text")
-    response_text = output_text.strip() if isinstance(output_text, str) else ""
-    if not response_text:
-        text_parts = []
-        refusals = []
-        for item in payload.get("output", []):
-            if item.get("type") != "message":
-                continue
-            for part in item.get("content", []):
-                if part.get("type") == "output_text" and isinstance(part.get("text"), str):
-                    text_parts.append(part["text"])
-                elif part.get("type") == "refusal":
-                    refusals.append(str(part.get("refusal", "")))
-        if refusals:
-            raise RuntimeError("ChatGPT refused the cover title request: " + refusals[0][:200])
-        response_text = "\n".join(text_parts).strip()
-    if not response_text:
-        item_types = (
-            ", ".join(str(item.get("type", "unknown")) for item in payload.get("output", []))
-            or "none"
-        )
-        raise RuntimeError(
-            f"ChatGPT finished without returning a theme/title (response items: {item_types})."
-        )
-    try:
-        result = json.loads(response_text)
-    except (json.JSONDecodeError, TypeError):
-        # Be tolerant of a JSON object wrapped in markdown or a short preface,
-        # while still requiring the schema's two explicit fields below.
-        match = re.search(r"\{[\s\S]*\}", response_text)
-        try:
-            result = json.loads(match.group(0)) if match else None
-        except (json.JSONDecodeError, TypeError):
-            result = None
-    if result is None:
-        raise RuntimeError("ChatGPT returned text, but not a readable theme/title JSON object.")
-    if not isinstance(result, dict):
-        raise RuntimeError(
-            "ChatGPT returned an invalid theme/title response; no fallback title was used."
-        )
+    _progress(progress_cb, 12, "ChatGPT is choosing a cover title")
+    # A ceiling, not a charge: a title takes about 30 tokens, but a model that
+    # reasons first needs room for it.
+    result = chatgpt.request("covers", prompt, schema, "clip_cover_brief", 800, timeout=90)
     theme = str(result.get("theme", "")).strip()
     headline = str(result.get("headline", "")).strip()
     headline = re.sub(r"\s+", " ", headline).strip().strip("`*_\"“”' .,:;!?–—-•#")
@@ -212,10 +101,10 @@ def _make_cover_brief(
         or not 2 <= len(headline.split()) <= 4
         or not 2 <= len(theme.split()) <= 8
     ):
-        raise RuntimeError(
-            "ChatGPT did not return a usable 2-4 word title and 2-8 word SRT theme. Regenerate the cover to retry."
+        raise chatgpt.ChatGPTError(
+            "ChatGPT did not return a usable title. Make the cover again, or type your own title."
         )
-    return headline, mood, OPENAI_RESPONSE_MODEL, theme
+    return headline, mood, jobs.model("covers"), theme
 
 
 def _face_and_sharpness(image):
@@ -722,7 +611,7 @@ def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_i
     if safe_top > group_top:
         raise RuntimeError(
             "The presenter’s face sits too low for the cover logo and title. "
-            "Regenerate to try the next speaker frame."
+            "Make the cover again to try another moment."
         )
     title_top_limit = group_top + (LOGO_SIZE + 24 + logo_gap if logo else 0)
 
@@ -731,7 +620,7 @@ def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_i
     if chosen is None:
         raise RuntimeError(
             "The cover title is too long for two lines at the fixed title size. "
-            "Regenerate the cover for a shorter title."
+            "Make the cover again for a shorter one, or type your own."
         )
     lines, display_lines, fonts, boxes, panel_heights, total_height = chosen
 
@@ -925,8 +814,8 @@ def generate_reel_cover(
         raise RuntimeError("There is not enough transcript text to create a relevant cover.")
     if not custom_text and not _openai_api_key():
         raise RuntimeError(
-            "Set the OPENAI_API_KEY Windows user environment variable, "
-            "then regenerate the cover. API usage is billed separately by OpenAI."
+            "ChatGPT is not connected, so it can't write a cover title. Connect it under Setup, "
+            "or type your own title."
         )
     project = (
         Path(project_dir) if project_dir else Path(clip.get("project_dir") or Path(source).parent)
@@ -975,11 +864,11 @@ def generate_reel_cover(
             speaker_center_x=clip.get("speaker_center_x", 0.5),
         )
         headline, mood, headline_model, clip_theme = make_title()
-    _progress(progress_cb, 68, "Applying the consistent reel-poster design")
+    _progress(progress_cb, 68, "Drawing the cover")
     selected_logo = _logo(logo_path or PROJECT_DIR / "logo.png")
     if selected_logo is None:
         raise RuntimeError(
-            "The masjid logo is missing. Restore logo.png beside the app, then regenerate the cover."
+            "The masjid logo is missing. Restore logo.png beside the app, then make the cover again."
         )
     reframe_info = {}
     try:
@@ -1008,7 +897,7 @@ def generate_reel_cover(
         "provider": "SRT theme analysis + transcript-based title + local reel-poster-generator renderer",
         "style_id": POSTER_STYLE_ID,
         "style_version": 4,
-        "openai_text_model": OPENAI_RESPONSE_MODEL,
+        "openai_text_model": jobs.model("covers"),
         "openai_image_model": None,
         "generation_number": generation_number,
         "headline": headline,

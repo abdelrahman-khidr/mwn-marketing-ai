@@ -2,8 +2,6 @@
 runtime/
 projects/
 outputs/
-design_feedback/
-carousel_exports/
 *.log
 *.trim-working.*
 

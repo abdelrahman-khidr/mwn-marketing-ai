@@ -69,7 +69,7 @@ def post_error_message(error, limit: int = 320) -> str:
     error = str(error or "").strip()
     if len(error) > limit:
         error = error[:limit].rsplit(" ", 1)[0].rstrip(" .,;:") + "…"
-    hint = "" if "regenerate" in error.lower() else " Use Regenerate post text to retry."
+    hint = "" if "to try again" in error.lower() else " To try again: More, then Write post text."
     return "Post text could not be generated: " + error + hint
 
 

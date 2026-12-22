@@ -14,7 +14,7 @@ YouTube download (yt-dlp, original quality)
   → clip analysis: ChatGPT story map (with a key), or local AI model (Ollama: Qwen3) on windows
   → boundary validation against thought units (25 s minimum, 60 s maximum, or 120 s with "Allow longer clips"; 90 s until 2.8.15)
   → FFmpeg render: speaker-centred 9:16 crop + libass captions (ASS written with pysubs2)
-  → poster frame and clip SRT; OpenAI social copy and cover title only when the user presses Post text / Cover on a clip (transcript text only; 2.9.6)
+  → poster frame and clip SRT; OpenAI social copy and cover title only when the user presses Prepare post, Write post text or Make cover on a clip (transcript text only; 2.9.6)
 ```
 
 ## Local AI model (Ollama)
@@ -79,7 +79,7 @@ These rules came from reviewing five reels where every one started or ended mid-
 
 ### How picks are ranked (since 2.7.0)
 
-**With ChatGPT (since 2.8.10; one request per analysis since 2.8.11, with no post copy since 2.9.6; model `gpt-6.2-sol` since 2.8.12; tokens logged to `runtime/openai_usage.log`)** clips come from a whole-talk story map: a whole story, a complete beat, or the strongest parts of one story stitched together (2.9.0), each with its own set-up and payoff, within the same 60/120 s limit. They are ranked by seven Islamic-content gates (complete quote, translation present, faithful to the speaker, rulings in context, right person, respect, sensitive topics) and then by five criteria the code adds up (story complete 35, clear teaching 25, stands alone 20, engagement 15, clean audio 5). The cut-off stays 60. Clips scoring 60–64, or where the model was unsure about the speaker's meaning, a ruling or a sensitive topic, show "NEEDS REVIEW" on their card. The clip-length limits and the boundary rules above are unchanged. Details are in [SEMANTIC_CLIP_PIPELINE.md](SEMANTIC_CLIP_PIPELINE.md).
+**With ChatGPT (since 2.8.10; one request per analysis since 2.8.11, with no post copy since 2.9.6; model `gpt-6.2-sol` by default since 2.8.12, chosen under Setup since 2.9.54; tokens logged to `runtime/openai_usage.log`)** clips come from a whole-talk story map: a whole story, a complete beat, or the strongest parts of one story stitched together (2.9.0), each with its own set-up and payoff, within the same 60/120 s limit. They are ranked by seven Islamic-content gates (complete quote, translation present, faithful to the speaker, rulings in context, right person, respect, sensitive topics) and then by five criteria the code adds up (story complete 35, clear teaching 25, stands alone 20, engagement 15, clean audio 5). The cut-off stays 60. Clips scoring 60–64, or where the model was unsure about the speaker's meaning, a ruling or a sensitive topic, show "NEEDS REVIEW" on their card. The clip-length limits and the boundary rules above are unchanged. Details are in [SEMANTIC_CLIP_PIPELINE.md](SEMANTIC_CLIP_PIPELINE.md).
 
 The rest of this section describes the window-based route, used without an OpenAI key or when a ChatGPT request fails:
 

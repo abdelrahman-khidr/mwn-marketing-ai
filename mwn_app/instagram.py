@@ -4,8 +4,8 @@ Uses the "Instagram API with Instagram Login" (graph.instagram.com), which works
 with Instagram Business and Creator accounts. The video is uploaded straight
 from this PC with a resumable upload, so it does not need to be hosted online.
 
-Setup (once): see INSTAGRAM_SETUP.md. The app reads these Windows user
-environment variables, the same way it reads OPENAI_API_KEY:
+Setup (once): see INSTAGRAM_SETUP.md. The token is saved on the Setup tab
+(keys.py). The app reads these from its environment, like OPENAI_API_KEY:
 
 * ``INSTAGRAM_ACCESS_TOKEN`` (required): long-lived token with the
   ``instagram_business_basic`` and ``instagram_business_content_publish``
@@ -46,6 +46,10 @@ class InstagramError(RuntimeError):
     """A readable publishing error (shown to the user as-is)."""
 
 
+class InstagramUnreachable(InstagramError):
+    """No answer: this says nothing about the access token."""
+
+
 def graph_version() -> str:
     return os.environ.get("INSTAGRAM_GRAPH_VERSION", "").strip() or DEFAULT_GRAPH_VERSION
 
@@ -55,9 +59,7 @@ def credentials() -> tuple[str, str]:
     token = os.environ.get("INSTAGRAM_ACCESS_TOKEN", "").strip()
     if not token:
         raise InstagramError(
-            "Instagram publishing is not set up yet. Add your Instagram access token as the "
-            f"INSTAGRAM_ACCESS_TOKEN Windows user environment variable (see {SETUP_GUIDE} in "
-            "the app folder), then restart the app."
+            "Instagram is not connected yet. Open Setup, find Instagram and add your access token."
         )
     return token, os.environ.get("INSTAGRAM_USER_ID", "").strip()
 
@@ -71,7 +73,7 @@ def check_caption(caption: str) -> str:
     if len(caption) > CAPTION_LIMIT:
         raise InstagramError(
             f"The post text is {len(caption)} characters; Instagram allows {CAPTION_LIMIT}. "
-            "Shorten it with Edit post first."
+            "Shorten it first: More, then Edit post text."
         )
     hashtags = re.findall(r"(?<!\w)#\w+", caption)
     if len(hashtags) > HASHTAG_LIMIT:
@@ -88,7 +90,7 @@ def _friendly_error(status: int, payload: dict[str, Any] | None, fallback: str) 
     if code == 190 or status == 401:
         return InstagramError(
             "Instagram rejected the access token (it may have expired; long-lived tokens last "
-            f"60 days). Create a new one and update INSTAGRAM_ACCESS_TOKEN. Details: {message}"
+            f"60 days). Create a new one and add it under Setup, Instagram. Details: {message}"
         )
     if code in (10, 200) or status == 403:
         return InstagramError(
@@ -128,7 +130,7 @@ def _call(
             payload = None
         raise _friendly_error(exc.code, payload, f"HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise InstagramError(f"Could not reach Instagram: {exc}") from None
+        raise InstagramUnreachable(f"Could not reach Instagram: {exc}") from None
     try:
         payload = json.loads(raw.decode("utf-8") or "{}")
     except ValueError:

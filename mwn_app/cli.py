@@ -20,6 +20,9 @@ def _job_payload(arguments: list[str], flag: str) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from . import keys
+
+    keys.load()  # the ones saved on the Setup tab
     arguments = list(sys.argv[1:] if argv is None else argv)
     if "--extract-clips" in arguments:
         from .transcription import run_clip_job

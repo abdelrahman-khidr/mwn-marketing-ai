@@ -541,7 +541,7 @@ class StoryRouteTests(unittest.TestCase):
             story_map = Path(folder) / "story_map.json"
             with (
                 patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}),
-                patch.object(clip_engine, "OPENAI_RESPONSE_MODEL", "gpt-test"),
+                patch.object(clip_engine.jobs, "model", return_value="gpt-test"),
                 patch.object(clip_engine, "_analysis_chat_json", side_effect=model),
                 patch.object(clip_engine, "_ollama_model_candidates", return_value=["qwen"]),
                 patch.object(
@@ -758,7 +758,7 @@ class CheaperModelTests(unittest.TestCase):
             for name in ("gpt-6-astra", "gpt-6-astra", "gpt-6.2-sol"):
                 with (
                     patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}),
-                    patch.object(clip_engine, "OPENAI_RESPONSE_MODEL", name),
+                    patch.object(clip_engine.jobs, "model", return_value=name),
                     patch.object(clip_engine, "_analysis_chat_json", side_effect=model),
                 ):
                     clip_engine._two_pass_highlight_scores(PROPHET_8, 60, cache)

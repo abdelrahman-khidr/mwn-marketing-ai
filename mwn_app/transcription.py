@@ -402,7 +402,7 @@ class Engine:
         import numpy as np
         from faster_whisper import WhisperModel
 
-        status_cb(f"Loading Whisper Large v3 Turbo on {cfg['label']}...")
+        status_cb(f"Loading the speech model on {cfg['label']}...")
         kw = {"cpu_threads": cfg["threads"]}
         kw["num_workers"] = cfg["workers"]
         m = WhisperModel(str(MODEL_DIR), device=cfg["device"], compute_type=cfg["compute"], **kw)
@@ -504,12 +504,12 @@ def friendly_error(ex):
         )
     if "out of memory" in low or "memoryerror" in low:
         return (
-            "The computer ran out of available memory while loading Whisper Large v3 Turbo. "
+            "The computer ran out of available memory while loading the speech model. "
             "Close other apps and try again, or use a smaller model."
         )
     if "no space" in low:
         return "Not enough free disk space."
-    return f"Something went wrong: {m}\n\nTip: press 'Update components' and try again."
+    return f"Something went wrong: {m}\n\nTip: open Setup, press Update next to YouTube downloader, and try again."
 
 
 def correct_transcript(segments) -> int:
@@ -789,7 +789,7 @@ def transcribe_clip_window(video_path, start, end, language, progress_cb=None):
         sample_rate = 16000
         window_size = 30 * sample_rate
         window_count = max(1, (len(audio) + window_size - 1) // window_size)
-        report(24, "Checking the Whisper device…", "pulse")
+        report(24, "Preparing the speech model…", "pulse")
 
         engine = Engine()
         cfgs = engine.configs()
@@ -802,7 +802,7 @@ def transcribe_clip_window(video_path, start, end, language, progress_cb=None):
         for index in range(first, len(cfgs)):
             cfg = cfgs[index]
             try:
-                report(26, f"Loading Whisper on {cfg['label']}…", "pulse")
+                report(26, f"Loading the speech model on {cfg['label']}…", "pulse")
                 model = engine.load(cfg, lambda message: report(26, message, "pulse"))
                 break
             except Exception:
@@ -812,7 +812,7 @@ def transcribe_clip_window(video_path, start, end, language, progress_cb=None):
                     raise
                 report(27, "Switching to the low-memory CPU setting…", "pulse")
         if model is None or cfg is None:
-            raise RuntimeError("Whisper could not be loaded for this clip.")
+            raise RuntimeError("The speech model could not be loaded for this clip.")
 
         # Do not force the project's language. It is detected once for the whole
         # video, so a talk that opens with an Arabic khutbah is saved as "ar" and
@@ -919,7 +919,7 @@ def transcribe_clip_window(video_path, start, end, language, progress_cb=None):
             engine.release()
 
         if not segments:
-            raise RuntimeError("Whisper did not detect speech in this clip.")
+            raise RuntimeError("No speech was found in this clip.")
         correct_transcript(segments)
         srt = (
             "\n\n".join(
@@ -928,7 +928,7 @@ def transcribe_clip_window(video_path, start, end, language, progress_cb=None):
             )
             + "\n"
         )
-        report(100, "Clip transcription is ready. Review it, then save and re-render.")
+        report(100, "The new transcript is ready. Check it, then save.")
         return srt
     finally:
         try:
@@ -1087,7 +1087,7 @@ def run_project_clips(project_root, allow_longer, job_started, stage_seconds):
     ]
 
     emit("bar", 0)
-    emit("status", "Analyzing transcript... 0% (building thought units)")
+    emit("status", "Finding the best moments... 0%")
     clip_started = time.monotonic()
     clips_published = [False]
     early_clip_data = [None]
@@ -1128,9 +1128,9 @@ def run_project_clips(project_root, allow_longer, job_started, stage_seconds):
     def clip_progress(stage, percent, detail):
         emit("bar", percent)
         if stage == "analysis":
-            emit("status", f"Analyzing transcript... {percent:.0f}% · {detail}")
+            emit("status", f"Finding the best moments... {percent:.0f}% · {detail}")
         else:
-            emit("status", f"Creating Instagram clips... {percent:.0f}% · {detail}")
+            emit("status", f"Making the clips... {percent:.0f}% · {detail}")
 
     try:
         from .clip_engine import create_instagram_clips
@@ -1280,13 +1280,13 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
         # 1) model (first run only)
         if not model_ready():
             model_download_started = time.monotonic()
-            emit("status", "Downloading Whisper Large v3 Turbo model (one time, ~1.7 GB)...")
+            emit("status", "Downloading the speech model (one time, about 1.7 GB)...")
 
             def mp(frac, done, total):
                 emit("bar", frac * 100)
                 emit(
                     "status",
-                    f"Downloading Whisper Large v3 Turbo: {done / 1e9:.2f} / {total / 1e9:.2f} GB",
+                    f"Downloading the speech model: {done / 1e9:.2f} / {total / 1e9:.2f} GB",
                 )
 
             ensure_model(mp)
@@ -1414,7 +1414,7 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
                 emit("clear")
                 emit(
                     "status",
-                    "The current device ran out of memory; retrying on the next low-concurrency setting...",
+                    "Not enough memory; trying again in a slower mode that needs less...",
                 )
         if segments is None:
             raise RuntimeError("Transcription failed.")

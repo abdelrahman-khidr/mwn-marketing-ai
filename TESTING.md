@@ -14,42 +14,9 @@ $python = ".\runtime\python\python.exe"
 & $python -m mypy
 ```
 
-The suite (457 tests) takes 2–4 minutes and covers:
-- the 10 Takeaways carousel (`tests/test_takeaways.py`, ChatGPT mocked):
-  - one request making 11 1080 × 1080 slides;
-  - a wrong point count rejected;
-  - edits redrawn without a request;
-  - title options cycling;
-  - saved alternates used before a new request, which lists the takeaways already used;
-  - the caption format and a saved custom caption;
-  - the 60,000-character transcript cap;
-  - no request without a key;
-  - long text staying inside the card;
-  - one fixed frame (2.9.28): the swipe cue in the same pixels on every slide, shared text sizes, one badge size;
-  - illustrated designs (2.9.29, `tests/test_takeaway_designs.py`): masjid palette only in all layouts and their moods, exact escaped text, logo, swipe cue and background art identical across slides when drawn by Edge (skipped without a browser), classic fallback. `test_takeaways.py` stubs the browser out so it stays fast;
-  - looks (2.9.31, same file):
-    - at least 14 families, every dial with 3 or more values, and names that fit the style name;
-    - masjid palette only, for every family in every colour and for every value of every dial;
-    - 20 consecutive shuffles (5 seeds): family and colour never repeat within 6 looks, family/colour pairs never within 12; panel shape, ornament and light differ from the last look when the family allows another value;
-    - design feedback and spacing (2.9.38): Report design saves the look, note and slide copies (to a temp folder in tests), and shuffles skip reported dial combinations; skyline layers keep palm zones clear and leave gaps between buildings;
-    - refine with ChatGPT (2.9.42, mocked): one request to the cheap model with the cover as a low-detail image and the user's direction; the same look comes back with the ornament layer; text, images, events, off-palette fills and full-slide rects are removed; shapes touching the text, number, logo or footer, or off the slide, are dropped whole; the layer is saved, undone by Previous style and never carried into a shuffle; an unusable reply raises without a second request; the talk topic and a creative brief are sent (2.9.43), and the next brief never repeats the last style, motif or placement, with two different logo colours that differ from the field;
-    - hierarchy and regions (2.9.39): every template, region, form, accent, colour and two seeds has one hero at least 3× any solid supporting element, 2–3 supporting elements, at most 3 accents and 8 elements, no same-colour overlaps, nothing solid in the text box and corners on two corners at most; the five regions draw different skylines and their own arches and names; 60 shuffles never repeat a region from the last 3 and include every template; Edge renders of every template and scene keep at least 30% of one calm colour;
-    - flat kit (2.9.34, scenes 2.9.35): at least 2500 looks; scenes are in the shuffle, skylines differ by seed and caravans draw camels; window and palm-narrowed caravan boxes fit long text in Edge; every composition, form and accent builds in masjid colours with a centred, big-enough text box and a short name; 30 shuffles use only the kit, with all compositions, 8+ forms and 4+ accents, and the form changes each time; split, badge, trio and nest layouts fit long text in Edge;
-    - flat looks (2.9.33): 30 shuffles use only the 9 flat families and flat colour sets, all come round, and no page has gradients, filters, patterns or opacity; flat-only values are repaired away from other families; four flat layouts fit long text in Edge; the flat logo, arrow and margins match across slides (the logo allows a few smoothed edge pixels);
-    - modern looks (2.9.32, saved designs only): modern-only values are repaired away from ornamental families, and three modern layouts still pass the Edge fit check;
-    - saved 2.9.29 designs kept as they were, and broken or incompatible designs repaired;
-    - exact escaped text, one background used by all 11 slides, the same logo block on every slide;
-    - text box centred on every family, shape, treatment and badge, and never smaller than the boxes proven to fit;
-    - with Edge: 180-character takeaways in the widest font fit the tightest boxes at 46 px / 28 px or more (`data-fit`), and the logo, swipe cue and background margins match across slides;
-  - app-designed styles (2.9.23):
-    - no styles in the ChatGPT request;
-    - Shuffle and Previous style with no request;
-    - Regenerate all keeping the look;
-    - 300 shuffles following every design rule, and shuffles varying;
-    - old posts keeping their style;
-    - readable text for every card, background and accent combination;
-    - the logo visible on every background and pattern;
-    - every option drawing;
+The suite (440 tests) takes about a minute or two and covers:
+- the Setup tab (`tests/test_setup.py`, 2.9.53; services faked, network blocked, keys saved under a test name and removed): saving, replacing and removing keys, keys from Windows, pasted-key mistakes, the free tests, card states, Instagram renewal and the health check;
+- what runs what (`tests/test_jobs.py`, 2.9.54; no network): defaults, saved choices, no paid backup by itself, every request sent once with the chosen model, failure messages, clips with the backup off, the month's cost and the warning amount. `tests/__init__.py` points settings and usage logs to a temporary folder, so tests never touch yours;
 - cutting an opening "And"/"So" (`tests/test_unpunctuated_boundaries.py`, `OpeningAndTests`): split off when the rest opens a thought, also when Whisper made it its own unit; not for "and then…" or after an unfinished sentence; a pick on the lone word starts after it; the unit before may end a clip;
 - clip edges in stretches without punctuation (`tests/test_unpunctuated_boundaries.py`, real "Humanity #2" timings): a silence credited to the Whisper phrase edge it touches; phrase edges with a 0.45 s pause before a clause opener; continuous speech breaking only before a pronoun and only far from punctuation; never before "the" or "who"; honorific endings; and the "uh", "why", "and if…" and "أو" checks;
 - stitched clips (`tests/test_stitched_clips.py`): parts kept in spoken order and inside their story; touching parts and tiny cuts merged; parts out of order, outside the story, too short or over the limit rejected; part edges moving outward; a cut that drops a "but" or "unless" failing G3; quote checks at every join; the whole route with a mocked answer (selected, flagged for review, reused from the cache); captions moved onto the joined timeline; trimming back to source parts; the FFmpeg cut-and-join filters (with and without audio, closer framing on every second part); join buffers; and "[cut]" lines in the clip transcript;
@@ -107,10 +74,10 @@ It also covers portable paths, project path rebasing, atomic manifest writes and
 
 1. On a new folder, run `Install.bat`: confirm it shows steps 1/7 to 7/7 with progress bars, ends with "Setup is complete" and opens the app. Close it and start it with `MWN.vbs`.
 2. Transcribe a public short YouTube video; confirm `.txt`, timestamped `.txt`, and `.srt` output.
-3. With `OPENAI_API_KEY` configured, create multiple clips; confirm the gallery opens with no covers or post text. Press **Post text** on two clips and confirm each gets a distinct caption and 5–10 relevant hashtags, saved in the project manifest. Press **Prepare post** on another and confirm it gets a cover and post text.
-4. In a saved project, regenerate post text for multiple clips; confirm each gets a distinct caption and 5–10 topic hashtags, then confirm Copy post text includes both.
-5. Edit post text, save it, reopen the project, and confirm the card preview and **Copy post** contain the saved caption and hashtags.
-6. Reopen the saved project, re-transcribe and edit a clip's captions and trim it in **Edit clip**. Press **Save cover** and **View in folder** and confirm File Explorer selects the right file.
+3. With `OPENAI_API_KEY` configured, create multiple clips; confirm the gallery opens with no covers or post text. Press **More**, then **Write post text with ChatGPT**, on two clips and confirm each gets a distinct caption and 5–10 relevant hashtags, saved in the project manifest. Press **Prepare post** on another and confirm it gets a cover and post text.
+4. In a saved project, regenerate post text for multiple clips; confirm each gets a distinct caption and 5–10 topic hashtags, then confirm **More → Copy post text** includes both.
+5. Edit post text (**More → Edit post text**), save it, reopen the project, and confirm the card preview and **Copy post text** contain the saved caption and hashtags.
+6. Reopen the saved project, re-transcribe and edit a clip's captions and trim it in **Edit**. Under **More**, press **Save cover image** and **Show clip in folder** and confirm File Explorer selects the right file.
 7. With `OPENAI_API_KEY` configured, regenerate a cover; verify it is 1080×1920 and that video frames remain local.
 8. Transcribe a talk that alternates Arabic recitation and English; confirm recited Arabic appears in Arabic script and English stays English.
 9. Confirm the Create page has no "AI caption cleanup" option, the Create clips / Find more clips dialog lists only "Longer clips" and "Random caption styles", and the Clip editor button reads "Re-transcribe".
@@ -119,12 +86,12 @@ It also covers portable paths, project path rebasing, atomic manifest writes and
     1. Transcribe with "Create Instagram clips" off. Confirm the project appears on the Projects page as "Transcript · no clips yet", and that the studio shows the transcript with working **Transcript** menu entries.
     2. Press **Create clips**. Confirm the video downloads, clips render and the gallery opens.
     3. While it runs, confirm in Task Manager that no Python process holds Whisper's memory (about 1–2 GB) and that `runtime/performance.log` records `"whisper_loaded": false`.
-12. **Story clips (OpenAI key set):** press **Find more clips** on "Humanity of the Prophet PBUH #2". Confirm `story_map.json` appears next to `thought_units.json` with readable stories, that `transcript.highlights.json` shows `"route": "story map"` and `gate_rejections`, and that each clip starts at its story's set-up and ends after its payoff. A clip with "NEEDS REVIEW" on its card lists the reasons under the badge. The analysis sends the transcript to OpenAI once. Check the real token use in `runtime/openai_usage.log`: label `story_clips` is the analysis, and `clip_social_post` appears only after pressing **Post text** or **Prepare post**.
+12. **Story clips (OpenAI key set):** press **Find more clips** on "Humanity of the Prophet PBUH #2". Confirm `story_map.json` appears next to `thought_units.json` with readable stories, that `transcript.highlights.json` shows `"route": "story map"` and `gate_rejections`, and that each clip starts at its story's set-up and ends after its payoff. A clip with "NEEDS REVIEW" on its card lists the reasons under the badge. The analysis sends the transcript to OpenAI once. Check the real token use in `runtime/openai_usage.log`: label `story_clips` is the analysis, and `clip_social_post` appears only after **Write post text with ChatGPT** or **Prepare post**.
 13. **Find more clips:** on a project with clips, press **Find more clips**. Confirm the message says all existing clips are kept, the analysis runs again (not instantly from cache), every old clip, cover and edit is still there afterwards, and new clips are added with higher "Instagram Reel" numbers. The status line says how many new clips were added (or that none were and all were kept).
-14. **Edit clip:** open it on a clip. Check that the highlighted caption follows playback and that double-clicking a caption plays it. Save a trim alone (fast, same look), then a caption edit with a trim (re-render). Check that the window reloads the new clip and the gallery card updates. Untick **New random caption style**, edit a caption and save: the clip keeps its colors. Tick it and save a trim: the button reads "Save trim and re-render" and the colors change. With nothing edited and the box ticked, the button reads "Re-render in a new style" and works. Unticked, it's greyed out. Each save ends with a "Clip saved" pop-up, or "Clip not saved" with the reason. After a new-style re-render the clip plays by itself from the start. After a save that keeps the style it does not. Search the captions (Ctrl+F) for a word. Check the "x of y" count, that Enter/Shift+Enter move between matches, and that the video jumps to each one.
+14. **Edit:** open it on a clip. Check that the highlighted caption follows playback and that double-clicking a caption plays it. Save a trim alone (fast, same look), then a caption edit with a trim (re-render). Check that the window reloads the new clip and the gallery card updates. Untick **New random caption style**, edit a caption and save: the clip keeps its colors. Tick it and save a trim: the button reads "Save trim in a new style" and the colors change. With nothing edited and the box ticked, the button reads "Apply a new caption style" and works. Unticked, it's greyed out. Each save ends with a "Clip saved" pop-up, or "Clip not saved" with the reason. After a new-style re-render the clip plays by itself from the start. After a save that keeps the style it does not. Search the captions (Ctrl+F) for a word. Check the "x of y" count, that Enter/Shift+Enter move between matches, and that the video jumps to each one.
 15. **Switch project:** in the studio, open **Switch project ▾**. Type part of another project's title (try it without accents), use ↑/↓ and Enter, and check that project's clips or transcript open. Esc and clicking elsewhere close the list, and pressing the button again while it's open closes it without reopening.
-16. **10 Takeaways:** on a talk, open **10 Takeaways** and generate the post (one paid request, confirmed first). Edit a slide, then use **Shuffle style** and **Previous style**, and confirm the text stays the same and no request is logged. Check the PNGs with **Open slides folder**.
-17. **Publish:** with `INSTAGRAM_ACCESS_TOKEN` set, publish a clip you really want to post and confirm the link is saved. Published Reels are public immediately.
+16. **Setup:** press **Test** on each connected service (free). Try **Add key** with a wrong key and confirm nothing is saved. Press **Check again**, and **Update** next to YouTube downloader. Under **What runs what**, change a job, restart the app and confirm the choice is kept. Set a **Spending** amount below this month's total, press **Prepare post**, leave the cover text empty, and confirm that No sends nothing.
+17. **Publish:** with Instagram connected, publish a clip you really want to post and confirm the link is saved. Published Reels are public immediately.
 
 `tests/tools/analysis_runs.py OUT_DIR [--runs N] [--lengths 60,90] [--talk NAME]` runs the real clip analysis on saved talks and records clips, `considered`, gate rejections and OpenAI tokens per run, without writing to `projects/`. It costs tokens: agree the run size with the user first. On 2026-11-25 the full 7-talk × 3 × 2 batch used up the API limit after 29 runs.
 

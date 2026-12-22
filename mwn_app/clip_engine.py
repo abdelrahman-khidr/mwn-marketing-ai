@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import caption_styles, openai_usage, story_clips
+from . import caption_styles, chatgpt, jobs, story_clips
 from .clip_context import (
     annotate_caption_entries,
     annotate_pronoun,
@@ -29,7 +29,7 @@ from .clip_context import (
     referent_is_grounded,
     resolve_referent,
 )
-from .config import APP_DIR, CLIP_SECONDS, LONG_CLIP_SECONDS, OPENAI_RESPONSE_MODEL
+from .config import APP_DIR, CLIP_SECONDS, LONG_CLIP_SECONDS
 from .config import OLLAMA_BASE as _DEFAULT_OLLAMA_BASE
 from .semantic_boundaries import (
     BOUNDARY_ENGINE_VERSION,
@@ -72,7 +72,7 @@ def read_srt(path: Path, progress_cb=None):
     total = max(1, len(blocks))
     update_every = max(1, total // 50)
     if progress_cb:
-        progress_cb("analysis", 0, "Reading the generated SRT")
+        progress_cb("analysis", 0, "Reading the captions")
     for block_index, block in enumerate(blocks, 1):
         lines = block.splitlines()
         time_line = next((line for line in lines if SRT_TIME.search(line)), None)
@@ -97,7 +97,7 @@ def read_srt(path: Path, progress_cb=None):
             progress_cb(
                 "analysis",
                 20 * block_index / total,
-                f"Reading subtitle cues ({block_index}/{total})",
+                f"Reading the captions ({block_index} of {total})",
             )
     return entries
 
@@ -333,12 +333,16 @@ def _ollama_chat_request(payload, progress_cb, progress_percent, progress_end=No
     def monitor_resources():
         while not stop_monitor.wait(6):
             ram, total_vram, free_vram = _memory_snapshot()
-            gpu = f"VRAM {free_vram / 1024:.1f} GB free" if total_vram else "GPU memory unavailable"
+            gpu = (
+                f"graphics card {free_vram / 1024:.1f} GB free"
+                if total_vram
+                else "no graphics card"
+            )
             if progress_cb:
                 progress_cb(
                     "analysis",
                     current_progress[0],
-                    f"Local model running · RAM {ram / 1024:.1f} GB free · {gpu}",
+                    f"The AI on this PC is working · {ram / 1024:.1f} GB memory free · {gpu}",
                 )
 
     monitor = threading.Thread(target=monitor_resources, daemon=True)
@@ -385,8 +389,7 @@ def _ollama_chat_request(payload, progress_cb, progress_percent, progress_end=No
                             progress_cb(
                                 "analysis",
                                 current_progress[0],
-                                f"Local {payload.get('model', 'AI')} response · "
-                                f"about {estimated_tokens} tokens",
+                                "The AI on this PC is answering",
                             )
                             last_reported_percent = current_progress[0]
                             last_reported_at = now
@@ -510,9 +513,9 @@ def _ollama_chat_json(
             ram, total_vram, free_vram = _memory_snapshot()
             if progress_cb:
                 gpu = (
-                    f"VRAM {free_vram / 1024:.1f} GB free"
+                    f"graphics card {free_vram / 1024:.1f} GB free"
                     if total_vram
-                    else "GPU memory unavailable"
+                    else "no graphics card"
                 )
                 # A fallback is announced, never silent.
                 fallback = (
@@ -524,7 +527,7 @@ def _ollama_chat_json(
                 progress_cb(
                     "analysis",
                     progress_percent,
-                    f"{fallback}Ollama {model} · RAM {ram / 1024:.1f} GB free · {gpu}",
+                    f"{fallback}Asking the AI on this PC · {ram / 1024:.1f} GB memory free · {gpu}",
                 )
             if _OLLAMA_LAST_MODEL and _OLLAMA_LAST_MODEL != model:
                 _ollama_unload(_OLLAMA_LAST_MODEL)
@@ -623,13 +626,13 @@ def _ollama_chat_json(
                 _OLLAMA_LAST_MODEL = None
     if isinstance(last_error, json.JSONDecodeError):
         raise RuntimeError(
-            "The local AI analysis returned incomplete JSON after retrying with a larger output limit. "
-            "No clips were rendered; transcript content remains available. Retry the analysis. "
+            "The AI on this PC gave an incomplete answer, also after a second try. "
+            "No clips were made; the transcript is safe. Try again. "
             f"Details: {last_error}"
         ) from last_error
     raise RuntimeError(
-        "The local AI analysis failed after trying installed models and shorter contexts. "
-        "Free system/GPU memory and retry. Transcript content was not changed or discarded. "
+        "The AI on this PC could not finish. "
+        "Close other programs to free memory, then try again. The transcript is safe. "
         f"Details: {last_error}"
     ) from last_error
 
@@ -774,7 +777,8 @@ def select_separated(ranked, limit=5, min_gap=MIN_REEL_GAP_SECONDS):
 
 
 def _openai_analysis_enabled():
-    return bool(os.environ.get("OPENAI_API_KEY", "").strip())
+    """ChatGPT chooses the clips: a key is set and the user did not pick "This PC"."""
+    return jobs.uses_chatgpt("clips")
 
 
 def _analysis_chat_json(
@@ -806,7 +810,7 @@ def _analysis_chat_json(
     Returns ``(parsed_json, model_name)``.
     """
     if not allow_local and not _openai_analysis_enabled():
-        raise RuntimeError("This analysis step needs ChatGPT (OPENAI_API_KEY is not set).")
+        raise RuntimeError("This analysis step needs ChatGPT, which is not connected (see Setup).")
     if use_openai and _openai_analysis_enabled():
         try:
             result = _request_openai_post(
@@ -818,22 +822,23 @@ def _analysis_chat_json(
                     else None
                 ),
                 schema_name=re.sub(r"[^a-z0-9_]", "_", str(label or "clip_analysis").lower())[:60],
-                progress_message=f"ChatGPT · {label or 'clip analysis'}",
+                progress_message="ChatGPT is reading the talk",
                 # Reasoning tokens count against this limit.
                 max_output_tokens=max(2000, num_predict * 3)
                 * (3 if reasoning_effort != "low" else 1),
                 reasoning_effort=reasoning_effort,
                 timeout=timeout,
+                job="clips",
             )
-            return result, OPENAI_RESPONSE_MODEL
+            return result, jobs.model("clips")
         except RuntimeError as exc:
-            if not allow_local:
+            if not allow_local or jobs.backup("clips") == "off":
                 raise
             if progress_cb:
                 progress_cb(
                     "analysis",
                     progress_percent,
-                    f"ChatGPT failed ({str(exc)[:80]}); using the local model",
+                    f"ChatGPT failed ({str(exc)[:80]}); using the AI on this PC",
                 )
     return _ollama_chat_json(
         messages,
@@ -1056,7 +1061,7 @@ def _story_highlight_scores(
     map and the number of clips each gate rejected.
     """
     if progress_cb:
-        progress_cb("analysis", 22, "Mapping the talk's stories and checking clips")
+        progress_cb("analysis", 22, "Finding the talk's stories and best moments")
     answer, _model = _analysis_chat_json(
         story_clips.story_clips_messages(
             entries, max_seconds, story_clips.existing_unit_ranges(entries, existing_spans)
@@ -1079,7 +1084,7 @@ def _story_highlight_scores(
         "schema_version": 2,
         "story_map_version": story_clips.STORY_MAP_VERSION,
         "boundary_engine_version": BOUNDARY_ENGINE_VERSION,
-        "model": OPENAI_RESPONSE_MODEL,
+        "model": jobs.model("clips"),
         "max_seconds": max_seconds,
         "stories": story_clips.readable_story_map(stories, entries),
         "problems": problems,
@@ -1223,8 +1228,7 @@ def _story_highlight_scores(
         progress_cb(
             "analysis",
             98,
-            f"Mapped {len(stories)} stories; {len(selected)} complete clips passed every check "
-            f"(ChatGPT so far: {openai_usage.total_tokens():,} tokens)",
+            f"Found {len(stories)} stories; {len(selected)} clips passed every check",
         )
     return selected, considered, extra
 
@@ -1287,7 +1291,7 @@ def _two_pass_highlight_scores(
         f"two-pass-v12|{story_clips.STORY_MAP_VERSION}|{BOUNDARY_ENGINE_VERSION}|{digest}|{max_seconds}|semantic={semantic_entries}"
         # The OpenAI model is part of the key too (2.8.12): a cheaper model
         # re-runs the analysis instead of reusing the previous model's picks.
-        f"|backend={OPENAI_RESPONSE_MODEL if _openai_analysis_enabled() else 'local'}"
+        f"|backend={jobs.model('clips') if _openai_analysis_enabled() else 'local'}"
         # The clips the project already has (2.9.5): with new ones, ChatGPT is
         # asked for other moments instead of the cached answer being reused.
         f"|existing={sorted((round(a, 1), round(b, 1)) for a, b in existing_spans or [])}".encode()
@@ -1362,7 +1366,7 @@ def _two_pass_highlight_scores(
                 # the model again.
                 if verified and len(verified) == len(cached["clips"]):
                     if progress_cb:
-                        progress_cb("analysis", 98, "Loaded completed highlight analysis")
+                        progress_cb("analysis", 98, "Using the moments found last time")
                     return verified
         except Exception:
             pass
@@ -1370,6 +1374,8 @@ def _two_pass_highlight_scores(
     # After a failed story request the windows go to the local model: retrying
     # the same talk with ChatGPT would spend its tokens a second time.
     use_openai = _openai_analysis_enabled()
+    if not use_openai and jobs.model("clips") and jobs.backup("clips") == "off":
+        raise RuntimeError(jobs.job("clips").needs)
     if use_openai and semantic_entries and talk_chars <= story_clips.STORY_MAP_MAX_CHARS:
         try:
             selected, considered, extra = _story_highlight_scores(
@@ -1378,7 +1384,7 @@ def _two_pass_highlight_scores(
             _write_highlight_cache(
                 cache_path,
                 cache_key,
-                OPENAI_RESPONSE_MODEL,
+                jobs.model("clips"),
                 selected,
                 considered,
                 {"route": "story map", **extra},
@@ -1386,14 +1392,18 @@ def _two_pass_highlight_scores(
             return selected
         except RuntimeError as exc:
             # The window-based analysis below still works with the local
-            # model; it may split stories.
+            # model; it may split stories. The user can turn that backup off.
+            if jobs.backup("clips") == "off":
+                raise RuntimeError(
+                    f"{exc} No clips were made, because the backup for choosing clips is off "
+                    "(see Setup)."
+                ) from exc
             use_openai = False
             if progress_cb:
                 progress_cb(
                     "analysis",
                     20,
-                    f"ChatGPT story analysis failed ({str(exc)[:80]}); "
-                    "using the local model on transcript windows",
+                    f"ChatGPT failed ({str(exc)[:80]}); using the AI on this PC",
                 )
     # Query a model only when no completed analysis can be reused. With
     # ChatGPT, local models are looked up only if a request falls back.
@@ -1558,7 +1568,7 @@ def _two_pass_highlight_scores(
             progress_cb(
                 "analysis",
                 20 + 48 * chunk_no / max(1, len(chunks)),
-                f"Pass one: timestamped chunk {chunk_no}/{len(chunks)}",
+                f"Reading the talk, part {chunk_no} of {len(chunks)}",
             )
 
     shortlist = []
@@ -1690,8 +1700,7 @@ def _two_pass_highlight_scores(
             continue
     if len(evaluations) != len(shortlist):
         raise RuntimeError(
-            "The local AI model returned an incomplete candidate ranking. No clips were rendered; "
-            "retry the analysis."
+            "The AI on this PC gave an incomplete answer. No clips were made; try again."
         )
     model_scores = [evaluations.get(index, {}).get("score") for index in range(len(shortlist))]
     for index, item in enumerate(shortlist):
@@ -1701,7 +1710,7 @@ def _two_pass_highlight_scores(
                 evaluations[index]["reason"],
                 item.get("untranscribed", {}),
                 item.get("context_status"),
-                reason_cap=used_model != OPENAI_RESPONSE_MODEL,
+                reason_cap=used_model != jobs.model("clips"),
             )
             if item.get("context_status") == "unresolved":
                 evaluations[index]["reason"] = (
@@ -1735,9 +1744,7 @@ def _two_pass_highlight_scores(
         cache_path, cache_key, used_model, selected, considered, {"route": "windows"}
     )
     if progress_cb:
-        progress_cb(
-            "analysis", 98, f"Pass two ranked the full-talk context; selected {len(selected)}"
-        )
+        progress_cb("analysis", 98, f"Compared the moments; chose {len(selected)}")
     return selected
 
 
@@ -2083,113 +2090,22 @@ def _post_hook(text):
     return max(sentences[:5] or [str(text).strip()], key=_engagement_score)[:180].strip()
 
 
-def _response_text(payload):
-    output_text = payload.get("output_text")
-    if isinstance(output_text, str) and output_text.strip():
-        return output_text.strip()
-    text_parts, refusals = [], []
-    output = payload.get("output", [])
-    if not isinstance(output, list):
-        output = []
-    for item in output:
-        if not isinstance(item, dict) or item.get("type") != "message":
-            continue
-        for part in item.get("content", []):
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") == "output_text" and isinstance(part.get("text"), str):
-                text_parts.append(part["text"])
-            elif part.get("type") == "refusal":
-                refusals.append(str(part.get("refusal", "")))
-    if refusals:
-        raise RuntimeError("ChatGPT refused to generate the social post: " + refusals[0][:180])
-    return "\n".join(text_parts).strip()
-
-
 def _request_openai_post(
     messages,
     schema,
     progress_cb=None,
     schema_name="clip_social_post",
-    progress_message="Generating clip-specific social post with ChatGPT",
+    progress_message="ChatGPT is writing the post text",
     max_output_tokens=800,
     reasoning_effort="low",
     timeout=90,
+    job="posts",
 ):
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError(
-            "Social post generation requires OPENAI_API_KEY. Add it as a Windows user environment "
-            "variable, restart the app, then regenerate the post text."
-        )
-    request = urllib.request.Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(
-            {
-                "model": OPENAI_RESPONSE_MODEL,
-                "input": messages,
-                "reasoning": {"effort": reasoning_effort},
-                "max_output_tokens": max_output_tokens,
-                "store": False,
-                "text": {
-                    "format": {
-                        "type": "json_schema",
-                        "name": schema_name,
-                        "strict": True,
-                        "schema": schema,
-                    }
-                },
-            }
-        ).encode("utf-8"),
-        headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"},
-        method="POST",
-    )
     if progress_cb:
         progress_cb("render", 0, progress_message)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        try:
-            body = json.loads(exc.read().decode("utf-8", errors="replace"))
-            detail = body.get("error", {}).get("message", "Request rejected")
-        except Exception:
-            detail = "Request rejected"
-        raise RuntimeError(
-            f"ChatGPT post generation failed (HTTP {exc.code}): {str(detail)[:220]}"
-        ) from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError(f"Could not reach ChatGPT to generate post text: {exc}") from exc
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise RuntimeError(
-            "ChatGPT returned an unreadable response while generating post text."
-        ) from exc
-    if not isinstance(payload, dict):
-        raise RuntimeError("ChatGPT returned an invalid response while generating post text.")
-    # Logged before any other check: an unfinished answer still costs tokens.
-    openai_usage.record(schema_name, OPENAI_RESPONSE_MODEL, payload)
-    if payload.get("error"):
-        api_error = payload["error"]
-        detail = (
-            api_error.get("message", "API error") if isinstance(api_error, dict) else str(api_error)
-        )
-        raise RuntimeError(f"ChatGPT post generation failed: {str(detail)[:220]}")
-    if payload.get("status") not in (None, "completed"):
-        details = payload.get("incomplete_details") or {}
-        reason = details.get("reason") or payload.get("status") or "unknown response status"
-        raise RuntimeError(f"ChatGPT did not finish generating the post text ({reason}).")
-    response_text = _response_text(payload)
-    if not response_text:
-        raise RuntimeError("ChatGPT finished without returning post text.")
-    try:
-        result = json.loads(response_text)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            "ChatGPT returned post text that was not valid structured JSON."
-        ) from exc
-    if not isinstance(result, dict):
-        raise RuntimeError("ChatGPT returned an invalid social post response.")
-    return result
+    return chatgpt.request(
+        job, messages, schema, schema_name, max_output_tokens, reasoning_effort, timeout
+    )
 
 
 def _post_text(text, language, video_title="", clip_context="", progress_cb=None):
@@ -2264,9 +2180,9 @@ def _post_text(text, language, video_title="", clip_context="", progress_cb=None
         post, reason = _check_post_copy(result, source)
         if post:
             return _post_hook(source), post
-    raise RuntimeError(
-        f"ChatGPT's post copy did not pass quality checks after one retry: {reason}. "
-        "Regenerate the post text to try again."
+    raise chatgpt.ChatGPTError(
+        f"ChatGPT's post text did not pass the checks twice: {reason}. "
+        "To try again: More, then Write post text."
     )
 
 
@@ -3620,7 +3536,7 @@ def create_instagram_clips(
         # The stories ChatGPT found, next to the units their IDs refer to.
         story_map_path = thought_path.with_name("story_map.json")
         if progress_cb:
-            progress_cb("analysis", 20, f"Built {len(entries)} semantic thought units")
+            progress_cb("analysis", 20, "Splitting the talk into complete thoughts")
     else:
         entries = read_srt(Path(srt_path), progress_cb)
         caption_segments = entries
@@ -3742,7 +3658,7 @@ def create_instagram_clips(
                 progress_cb(
                     "render",
                     (index - 1) / len(windows) * 90,
-                    f"Rendering clip {index} of {len(windows)}",
+                    f"Making clip {index} of {len(windows)}",
                 )
 
             def clip_render_progress(fraction):
@@ -3753,7 +3669,7 @@ def create_instagram_clips(
                     progress_cb(
                         "render",
                         total_fraction * 90,
-                        f"Rendering clip {index} of {len(windows)} ({fraction:.0%})",
+                        f"Making clip {index} of {len(windows)} ({fraction:.0%})",
                     )
 
             poster = _render_one(

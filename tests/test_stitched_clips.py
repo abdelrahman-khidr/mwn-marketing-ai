@@ -231,7 +231,7 @@ class StitchedRouteTests(unittest.TestCase):
         cache = Path(cache_dir) / "t.highlights.json"
         with (
             patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}),
-            patch.object(clip_engine, "OPENAI_RESPONSE_MODEL", "gpt-test"),
+            patch.object(clip_engine.jobs, "model", return_value="gpt-test"),
             patch.object(clip_engine, "_analysis_chat_json", side_effect=model),
         ):
             clips = clip_engine._two_pass_highlight_scores(entries, 60, cache)

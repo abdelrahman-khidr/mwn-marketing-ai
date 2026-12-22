@@ -201,7 +201,7 @@ class ClipEditor(QMainWindow):
         cue_row = QHBoxLayout()
         self.retranscribe_button = QPushButton("Re-transcribe", right)
         self.retranscribe_button.setToolTip(
-            "Transcribe this clip again with Whisper and replace the captions below."
+            "Transcribe this clip again and replace the captions below."
         )
         self.retranscribe_button.clicked.connect(self._retranscribe)
         jump = QPushButton("Play this caption", right)
@@ -258,7 +258,7 @@ class ClipEditor(QMainWindow):
         self.new_style = QCheckBox("New random caption style", right)
         self.new_style.setChecked(True)
         self.new_style.setToolTip(
-            "On: saving re-renders the clip with a new random caption style.\n"
+            "On: saving makes the clip again with a new random caption style.\n"
             "Off: your caption edits and trim keep the clip's current caption style."
         )
         self.new_style.toggled.connect(self._update_save_label)
@@ -557,11 +557,11 @@ class ClipEditor(QMainWindow):
         plan = self._plan()
         if plan["action"] == "render":
             if plan["captions_changed"]:
-                text = "Save captions and re-render"
+                text = "Save captions"
             elif plan["trimmed"]:
-                text = "Save trim and re-render"
+                text = "Save trim in a new style"
             else:
-                text = "Re-render in a new style"
+                text = "Apply a new caption style"
         else:
             text = {"trim": "Save trim", "none": "Save"}[plan["action"]]
         self.save_button.setText(text)
@@ -591,7 +591,7 @@ class ClipEditor(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self._set_busy(True)
-        self._set_status("Re-transcribing this clip with Whisper…")
+        self._set_status("Transcribing this clip again…")
         self._send({"type": "retranscribe"})
 
     def _save(self):

@@ -20,22 +20,15 @@ OLLAMA_MODELS_DIR = APP_DIR / "ollama-models"
 OLLAMA_BASE = "http://127.0.0.1:11435"
 
 MODEL_REPO = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
-# Every OpenAI request (clip analysis, post copy, cover titles) uses this model.
+# Clip analysis, post copy and cover titles use this model by default.
 # gpt-6.2-sol since 2.8.12: $2 input / $10 output per 1M tokens against $10 / $50
 # for gpt-6-astra (developers.openai.com/api/docs/pricing, 2026-11-25), chosen
-# to fit the user's monthly budget. gpt-6.1-terra ($1 / $5) is cheaper still.
+# to fit the user's monthly budget.
+# 2.9.54: these three are the levels offered on the Setup tab; jobs.py says which
+# job uses which, and holds the prices.
 OPENAI_RESPONSE_MODEL = "gpt-6.2-sol"
-# 2.9.41: small, structured picks (the 10 Takeaways "Refine with ChatGPT"
-# button) use the cheapest model with Structured Outputs: gpt-6-luna,
-# $0.10 input / $0.50 output per 1M tokens (pricing page, 2026-12-13).
-OPENAI_CHEAP_MODEL = "gpt-6-luna"
-# 2.9.44: the 10 Takeaways text (Generate with ChatGPT and "4 more" alternates)
-# uses OpenAI's flagship, gpt-6.3-astra ($8 input / $40 output per 1M tokens,
-# pricing page read 2026-12-17), at medium reasoning effort: the user wants the
-# best reading of the transcript. Clips, posts and covers keep the model above.
-TAKEAWAYS_MODEL = "gpt-6.3-astra"
-TAKEAWAYS_EFFORT = "medium"
-TAKEAWAYS_PRICE_PER_M = (8.0, 40.0)  # USD per 1M tokens: input, output
+OPENAI_LOW_MODEL = "gpt-6.1-terra"  # "Low cost": $1 input / $5 output per 1M tokens
+OPENAI_BEST_MODEL = "gpt-6.3-astra"  # "Best quality": $8 input / $40 output per 1M tokens
 # Clip length limits. "Allow longer clips" raises the limit from 60 s to
 # LONG_CLIP_SECONDS; since 2.8.15 that is 120 s (was 90 s), so ChatGPT can
 # pick whole stories and complete beats that run past 90 s. Instagram

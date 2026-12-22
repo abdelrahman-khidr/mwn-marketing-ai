@@ -13,7 +13,10 @@ import time
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
+from . import jobs, spending
+from .chatgpt import ChatGPTError
 from .config import (
     APP_DIR,
     APP_NAME,
@@ -30,6 +33,7 @@ from .settings import (
     random_caption_styles_enabled,
     save_settings,
 )
+from .setup_page import SetupPage
 from .themes import LABELS as THEME_LABELS
 from .themes import palette
 from .transcription import (
@@ -61,7 +65,7 @@ from .utilities import (
 )
 
 # Clip cards show this much of the post caption (the full text is one hover
-# or "Edit post" away). Was 220 while the card also showed the clip title.
+# or "Edit post text" away). Was 220 while the card also showed the clip title.
 CARD_POST_CAPTION_CHARS = 700
 # Fixed height of the Community Post panel on every clip card (logical px).
 CARD_POST_PANEL_HEIGHT = 300
@@ -70,8 +74,8 @@ CARD_POST_PANEL_HEIGHT = 300
 # Shown on a clip card before any post text exists (2.9.6): post text is
 # written only when the user asks for it.
 EMPTY_POST_HINT = (
-    "No post text yet. When you decide to post this clip, press Post text to have "
-    "ChatGPT write it, or Edit post to write your own."
+    "No post text yet. When you decide to post this clip, press Prepare post to make its "
+    "cover and text together. To write your own text, press More, then Edit post text."
 )
 
 
@@ -463,6 +467,21 @@ def _run_window(restore=None):
                 font=self.label_font,
             )
 
+    class MenuAction:
+        """An action of a clip card's "More" menu, with IconAction's switches."""
+
+        def __init__(self, label, command=None):
+            self.label, self.command, self.enabled = label, command, True
+
+        def set_state(self, enabled):
+            self.enabled = bool(enabled)
+
+        def set_command(self, command):
+            self.command = command
+
+        def item(self):
+            return self.label, self.command if self.enabled else None
+
     class Chip(tk.Canvas):
         def __init__(self, parent, parent_bg=BG):
             super().__init__(
@@ -718,6 +737,7 @@ def _run_window(restore=None):
         tk.Label(
             title_group,
             text=breadcrumb,
+            anchor="w",  # a narrow window shortens the end, not both sides
             bg=BG,
             fg=ACCENT_H,
             font=(SEMI, 8),
@@ -783,6 +803,10 @@ def _run_window(restore=None):
             # this process right now. Clip jobs wait until this is zero.
             self.whisper_jobs = 0
             self.whisper_lock = threading.Lock()
+            # ChatGPT, image or Instagram requests running in this process.
+            self.background_requests = 0
+            self.open_menu = None
+            self.spending_accepted = None  # (month, limit) the user said yes to
             self.app_busy = False
             self.finished = True
             self.cancelled = False
@@ -922,15 +946,18 @@ def _run_window(restore=None):
             self.home_page = tk.Frame(self.notebook, bg=BG)
             self.clips_page = tk.Frame(self.notebook, bg=BG)
             self.projects_page = tk.Frame(self.notebook, bg=BG)
+            self.setup_page = tk.Frame(self.notebook, bg=BG)
             self.notebook.add(self.home_page, text="  Create  ")
             self.notebook.add(self.clips_page, text=f"  {STUDIO_NAME}  ")
             self.notebook.add(self.projects_page, text="  Projects  ")
+            self.notebook.add(self.setup_page, text="  Setup  ")
             self.notebook.bind("<<NotebookTabChanged>>", self._workspace_tab_changed, add="+")
             self.workspace_nav_buttons = {}
             for page, label in (
                 (self.home_page, "Create"),
                 (self.clips_page, STUDIO_NAME),
                 (self.projects_page, "Projects"),
+                (self.setup_page, "Setup"),
             ):
                 button = Btn(
                     self.workspace_nav,
@@ -974,6 +1001,7 @@ def _run_window(restore=None):
             self.bind_all(
                 "<Control-Key-3>", lambda _event: self._select_workspace(self.projects_page)
             )
+            self.bind_all("<Control-Key-4>", lambda _event: self._select_workspace(self.setup_page))
             self.bind_all(
                 "<Control-Key-l>",
                 focus_source_url,
@@ -1273,28 +1301,20 @@ def _run_window(restore=None):
             foot.pack(fill="x", pady=(px(12), 0))
             tk.Label(
                 foot,
-                text="Runs on this PC  ·  Files stay in the MWN AI Project folder",
+                text="Runs on this PC  ·  Files stay in the app's folder",
                 bg=BG,
                 fg=DIM,
                 font=(SANS, 9),
             ).pack(side="left")
             tk.Label(
                 foot,
-                text="Ctrl+L URL  ·  Ctrl+1–3 tabs",
+                text="Ctrl+L URL  ·  Ctrl+1–4 tabs",
                 bg=BG,
                 fg=DIM,
                 font=(SANS, 8),
             ).pack(side="left", padx=(px(14), 0))
-            Btn(
-                foot,
-                "Update components",
-                self._update_components,
-                "ghost",
-                padx=12,
-                height=30,
-                parent_bg=BG,
-            ).pack(side="right")
 
+            self._build_setup_page()
             self._show_clip_welcome()
             self._show_projects(select=False)
 
@@ -1372,6 +1392,7 @@ def _run_window(restore=None):
                 str(self.home_page): "home",
                 str(self.clips_page): "clips",
                 str(self.projects_page): "projects",
+                str(self.setup_page): "setup",
             }
             self.restart_state = {
                 "page": pages.get(self.notebook.select(), "home"),
@@ -1418,6 +1439,7 @@ def _run_window(restore=None):
                 "home": self.home_page,
                 "clips": self.clips_page,
                 "projects": self.projects_page,
+                "setup": self.setup_page,
             }.get(state.get("page"), self.home_page)
             self.notebook.select(page)
             self._sync_workspace_nav()
@@ -1446,18 +1468,145 @@ def _run_window(restore=None):
                 self._show_projects(select=False)
             elif active_page is self.clips_page and self._clips_show_deleted_project():
                 self._show_clip_welcome()
+            elif active_page is self.setup_page:
+                self.setup_view.shown()
+
+        def _build_setup_page(self):
+            """The Setup tab (2.9.53): services, keys and the health check.
+            Everything about it lives in setup_page.py."""
+
+            def show_dialog(d):
+                d.update_idletasks()
+                x = self.winfo_rootx() + (self.winfo_width() - d.winfo_reqwidth()) // 2
+                y = self.winfo_rooty() + (self.winfo_height() - d.winfo_reqheight()) // 2
+                d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+                d.deiconify()
+                dark_titlebar(d, SURF)
+                d.grab_set()
+
+            def busy():
+                editors = getattr(self, "clip_editors", {}).values()
+                return bool(
+                    self.app_busy
+                    or self._busy()
+                    or self.whisper_jobs
+                    or self.background_requests
+                    or any(session["process"].poll() is None for session in editors)
+                )
+
+            self.setup_view = SetupPage(
+                self,
+                self.setup_page,
+                SimpleNamespace(
+                    tk=tk,
+                    ttk=ttk,
+                    messagebox=messagebox,
+                    px=px,
+                    Btn=Btn,
+                    Chip=Chip,
+                    card=card,
+                    section_header=section_header,
+                    show_dialog=show_dialog,
+                    alert=self._alert,
+                    SANS=SANS,
+                    SEMI=SEMI,
+                    BG=BG,
+                    SURF=SURF,
+                    SURF2=SURF2,
+                    BORDER=BORDER,
+                    LINE=T["line"],
+                    FG=FG,
+                    MUTED=MUTED,
+                    DIM=DIM,
+                    ACCENT_H=ACCENT_H,
+                    OK=OK,
+                    WARN=WARN,
+                    ERR=ERR,
+                ),
+                SimpleNamespace(
+                    busy=busy,
+                    update=self._update_components,
+                    repair=self._repair_app,
+                    call=lambda fn: self.q.put(("ui_call", fn)),
+                ),
+            )
+
+        def _spending_ok(self):
+            """Ask before a paid request once this month's estimate has reached
+            the user's limit (Setup, Spending). One yes lasts until the limit or
+            the month changes, or the app is closed."""
+            over = spending.over_limit()
+            if not over:
+                return True
+            asked = (time.strftime("%Y-%m"), over[1])
+            if asked == self.spending_accepted:
+                return True
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"This month's paid requests have cost about ${over[0]:.2f}. You asked to be "
+                f"warned at ${over[1]:.2f}.\n\nContinue anyway?",
+                icon="warning",
+            ):
+                self.status.set("Nothing was sent. The spending limit is under Setup.")
+                return False
+            self.spending_accepted = asked
+            return True
+
+        def _backup_level(self, job_id, error):
+            """After a failed ChatGPT request: the level the user agrees to try
+            instead, or "". Never tried without asking: it is a new, paid request."""
+            other = jobs.other_level(job_id)
+            if (
+                not isinstance(error, ChatGPTError)
+                or not error.another_model_may_help
+                or jobs.backup(job_id) != "ask"
+                or not other
+            ):
+                return ""
+            if not messagebox.askyesno(
+                APP_NAME,
+                f"{error}\n\nTry once more with {jobs.LABELS[other]} instead of "
+                f"{jobs.LABELS[jobs.level(job_id)]}? This is a new request and usually costs "
+                f"{jobs.money(jobs.usual_usd(job_id, other))}.",
+            ):
+                return ""
+            return other
+
+        def _start_request(self, work):
+            """Run ``work`` on a thread, counted so that a repair (which closes
+            the app) never cuts off a request that may already be paid for."""
+            with self.whisper_lock:
+                self.background_requests += 1
+
+            def run():
+                try:
+                    work()
+                finally:
+                    with self.whisper_lock:
+                        self.background_requests -= 1
+
+            threading.Thread(target=run, daemon=True).start()
+
+        def _repair_app(self):
+            """Close the app and run its installer, which opens the app again."""
+            subprocess.Popen(
+                ["cmd.exe", "/c", str(PROJECT_DIR / "Install.bat")],
+                cwd=str(PROJECT_DIR),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+            )
+            self._close()
 
         # ---------- small helpers ----------
         def _initial_status(self):
             return (
                 "Ready. Paste a YouTube link and press Transcribe."
                 if model_ready()
-                else "Ready. Whisper Large v3 Turbo (~1.7 GB) downloads once on first use."
+                else "Ready. The speech model (about 1.7 GB) downloads once on first use."
             )
 
         def _model_chip(self):
             if model_ready():
-                self.chip_model.set("Whisper Large v3 Turbo ready", OK)
+                self.chip_model.set("Speech model ready", OK)
             else:
                 self.chip_model.set("Model downloads on first run", WARN)
 
@@ -1540,9 +1689,9 @@ def _run_window(restore=None):
                 "Your clips" if clip_count else "Transcript",
                 (project_title + "  ·  " if project_title else "")
                 + (
-                    "Captioned 9:16 videos, ranked by local AI score"
+                    "Vertical videos with captions, best first"
                     if clip_count
-                    else "Whisper transcript · no clips yet"
+                    else "Transcript · no clips yet"
                 ),
                 f"{clip_count:02d}",
             )
@@ -1572,16 +1721,6 @@ def _run_window(restore=None):
                     # longer a "Redo".
                     "Find more clips",
                     lambda p=project_dir: self._start_clip_job(p, redo=True),
-                    "secondary",
-                    height=36,
-                    parent_bg=BG,
-                ).pack(side="right", padx=(0, px(8)))
-            if has_project:
-                # The 10 Takeaways carousel section (2.9.20).
-                Btn(
-                    head,
-                    "10 Takeaways",
-                    lambda p=project_dir: self._show_takeaways(p),
                     "secondary",
                     height=36,
                     parent_bg=BG,
@@ -1716,7 +1855,7 @@ def _run_window(restore=None):
                 tk.Label(
                     warning,
                     text=(
-                        "Some clips could not be rendered: "
+                        "Some clips could not be made: "
                         if result.get("clips")
                         else "Clips could not be created: "
                     )
@@ -1778,8 +1917,8 @@ def _run_window(restore=None):
                 tk.Label(
                     intro,
                     text=(
-                        "Create clips finds the best moments in this transcript with the local AI "
-                        "model and renders captioned 9:16 reels. Whisper does not run again."
+                        "Create clips finds the best moments in this talk and makes vertical "
+                        "clips with captions. The talk is not transcribed again."
                         + (
                             " This project was transcribed without clips, so the video is "
                             "downloaded from YouTube first."
@@ -1801,7 +1940,7 @@ def _run_window(restore=None):
                 if transcript_path is not None:
                     tk.Label(
                         empty_state,
-                        text="WHISPER TRANSCRIPT",
+                        text="TRANSCRIPT",
                         bg=SURF,
                         fg=ACCENT_H,
                         font=(SEMI, 8),
@@ -2046,117 +2185,23 @@ def _run_window(restore=None):
                             pady=px(3),
                         )
 
-                # Video, trim and captions in one window (2.9.9); the separate
-                # Preview and Captions buttons were removed in 2.9.10.
+                # Four buttons for the way a clip is finished; the rest is in the
+                # "More" menu (2.9.55).
                 add_action(
                     "preview",
-                    "Edit clip",
+                    "Edit",
                     "Watch, trim and edit captions in one window",
                     lambda c=clip, w=win: self._open_clip_editor(c, w),
                     "#70D4E5",
                 )
-                add_action(
-                    "transcript",
-                    "Transcript",
-                    "Open this clip's Whisper transcript",
-                    lambda c=clip: self._open_clip_transcript(c),
-                    "#BAE6FD",
-                )
-                cover_button = add_action(
-                    "cover",
-                    "Cover",
-                    "Create this clip's cover (your own text, or a ChatGPT title)",
-                    lambda: None,
-                    "#67E8F9",
-                )
-                cover_button.set_command(
-                    lambda c=clip, box=poster_box, s=cover_status, p=cover_progress, w=win, a=change_activity, b=cover_button: (
-                        self._ask_cover_text_and_regenerate(c, box, (b,), s, p, w, a)
-                    )
-                )
-                cover_actions = (cover_button,)
-                regenerate_post_button = add_action(
-                    "post",
-                    "Post text",
-                    "Have ChatGPT write this clip's post text",
-                    lambda: None,
-                    "#6EE7B7",
-                )
-                edit_post_button = add_action(
-                    "edit",
-                    "Edit post",
-                    "Edit post text",
-                    lambda: None,
-                    "#FCD38A",
-                )
-                copy_post_button = add_action(
-                    "copy",
-                    "Copy post",
-                    "Copy post text",
-                    lambda c=clip, w=win: self._copy_clip_text(c, w),
-                    "#93C5FD",
-                )
-                copy_post_button.set_state(bool(clip["post_text"]))
-                self.clip_post_views[str(clip.get("path") or "")] = (
-                    clip,
-                    post_label,
-                    copy_post_button,
-                )
-                regenerate_post_button.set_command(
-                    lambda c=clip, label=post_label, w=win, a=change_activity, b=regenerate_post_button, cb=copy_post_button: (
-                        self._regenerate_clip_post_text(c, label, b, w, cb, a)
-                    )
-                )
-                edit_post_button.set_command(
-                    lambda c=clip, label=post_label, w=win, cb=copy_post_button, frame=post_panel: (
-                        self._edit_clip_post_text(c, label, w, cb, frame)
-                    )
-                )
                 # Cover and post text in one click, for a clip the user has
                 # decided to publish (2.9.7). Asks for optional cover text once.
                 prepare_button = add_action(
-                    "publish",
+                    "post",
                     "Prepare post",
-                    "Create this clip's cover and post text together (ChatGPT)",
+                    "Make this clip's cover and post text together",
                     lambda: None,
-                    "#A5B4FC",
-                )
-                prepare_button.set_command(
-                    lambda c=clip, box=poster_box, s=cover_status, p=cover_progress, w=win, a=change_activity, cb_=cover_button, pb=prepare_button, label=post_label, rb=regenerate_post_button, cpb=copy_post_button: (
-                        self._ask_cover_text_and_regenerate(
-                            c,
-                            box,
-                            (cb_, pb),
-                            s,
-                            p,
-                            w,
-                            a,
-                            also_post=lambda: self._regenerate_clip_post_text(
-                                c, label, rb, w, cpb, a
-                            ),
-                        )
-                    )
-                )
-                add_action(
-                    "cover",
-                    "Save cover",
-                    "Export the cover image alone and show it in File Explorer",
-                    lambda c=clip, w=win: self._export_clip_cover(c, w),
-                    "#67E8F9",
-                )
-                add_action(
-                    "delete",
-                    "Delete",
-                    "Delete clip",
-                    lambda c=clip, w=win: self._delete_clip(c, w),
-                    "#FB7185",
-                )
-                add_action(
-                    "download",
-                    "View in folder",
-                    "Show this clip's file in File Explorer",
-                    lambda c=clip: self._download_clip(c),
-                    "#5EEAD4",
+                    "#6EE7B7",
                 )
                 publish_button = add_action(
                     "publish",
@@ -2172,7 +2217,79 @@ def _run_window(restore=None):
                         c, b, w, a
                     )
                 )
-                layout_actions(3)
+                more_button = add_action(
+                    "edit",
+                    "More  ▾",
+                    "Cover, post text, transcript, folder and delete",
+                    lambda: None,
+                    "#FCD38A",
+                )
+
+                cover_button = MenuAction("Make cover only…")
+                cover_button.set_command(
+                    lambda c=clip, box=poster_box, s=cover_status, p=cover_progress, w=win, a=change_activity, b=cover_button: (
+                        self._ask_cover_text_and_regenerate(c, box, (b,), s, p, w, a)
+                    )
+                )
+                cover_actions = (cover_button,)
+                write_post_button = MenuAction("Write post text with ChatGPT")
+                edit_post_button = MenuAction("Edit post text")
+                copy_post_button = MenuAction(
+                    "Copy post text", lambda c=clip, w=win: self._copy_clip_text(c, w)
+                )
+                copy_post_button.set_state(bool(clip["post_text"]))
+                self.clip_post_views[str(clip.get("path") or "")] = (
+                    clip,
+                    post_label,
+                    copy_post_button,
+                )
+                write_post_button.set_command(
+                    lambda c=clip, label=post_label, w=win, a=change_activity, b=write_post_button, cb=copy_post_button: (
+                        self._regenerate_clip_post_text(c, label, b, w, cb, a)
+                    )
+                )
+                edit_post_button.set_command(
+                    lambda c=clip, label=post_label, w=win, cb=copy_post_button, frame=post_panel: (
+                        self._edit_clip_post_text(c, label, w, cb, frame)
+                    )
+                )
+                prepare_button.set_command(
+                    lambda c=clip, box=poster_box, s=cover_status, p=cover_progress, w=win, a=change_activity, cb_=cover_button, pb=prepare_button, label=post_label, rb=write_post_button, cpb=copy_post_button: (
+                        self._ask_cover_text_and_regenerate(
+                            c,
+                            box,
+                            (cb_, pb),
+                            s,
+                            p,
+                            w,
+                            a,
+                            also_post=lambda: self._regenerate_clip_post_text(
+                                c, label, rb, w, cpb, a
+                            ),
+                        )
+                    )
+                )
+                more_actions = (
+                    copy_post_button,
+                    edit_post_button,
+                    write_post_button,
+                    None,
+                    cover_button,
+                    MenuAction(
+                        "Save cover image", lambda c=clip, w=win: self._export_clip_cover(c, w)
+                    ),
+                    None,
+                    MenuAction("Open transcript", lambda c=clip: self._open_clip_transcript(c)),
+                    MenuAction("Show clip in folder", lambda c=clip: self._download_clip(c)),
+                    None,
+                    MenuAction("Delete clip…", lambda c=clip, w=win: self._delete_clip(c, w)),
+                )
+                more_button.set_command(
+                    lambda b=more_button, actions=more_actions: self._popup_menu(
+                        b, [action and action.item() for action in actions]
+                    )
+                )
+                layout_actions(2)
                 card_entries.append(
                     (
                         outer,
@@ -2232,9 +2349,8 @@ def _run_window(restore=None):
                 ) in enumerate(card_entries):
                     row, col = divmod(card_index, columns)
                     detail_width = card_width - px(152 + 14 + 28)
-                    action_columns = 2 if detail_width < px(300) else 3
-                    if detail_width > px(650):
-                        action_columns = 4
+                    widest = max(button.requested_width for button in action_buttons)
+                    action_columns = 4 if detail_width >= 4 * (widest + px(6)) else 2
                     card.configure(width=card_width)
                     card_padx = (
                         (side_margin, side_margin) if side_margin is not None else (0, gutter)
@@ -2342,16 +2458,25 @@ def _run_window(restore=None):
                 self.status.set("Social post copy is ready and saved to the project.")
 
         def _regenerate_clip_post_text(
-            self, clip, post_label, action_button, parent, copy_button, change_activity
+            self,
+            clip,
+            post_label,
+            action_button,
+            parent,
+            copy_button,
+            change_activity,
+            level="",
         ):
+            if not self._spending_ok():
+                return
             action_button.set_state(False)
-            self.status.set("Generating a clip-specific post with ChatGPT…")
+            self.status.set("ChatGPT is writing the post text…")
             activity_id = object()
             change_activity["start"](
                 activity_id,
                 "indeterminate",
                 0,
-                f"Generating post text for {Path(clip['path']).name}…",
+                f"Writing post text for {Path(clip['path']).name}…",
             )
             updates = queue.Queue()
 
@@ -2368,21 +2493,23 @@ def _run_window(restore=None):
                         )
                     except (OSError, ValueError):
                         project = {}
-                    _hook, post_text = _post_text(
-                        transcript,
-                        clip.get("language", project.get("language", "en")),
-                        video_title=project.get("title", ""),
-                        # The clip's lesson describes it; the score reason
-                        # names its weakness, which is no context for a post.
-                        clip_context=clip.get("semantic_summary") or clip.get("score_reason", ""),
-                        progress_cb=lambda _stage, _percent, detail: updates.put(
-                            ("progress", detail)
-                        ),
-                    )
+                    with jobs.trying("posts", level or jobs.level("posts")):
+                        _hook, post_text = _post_text(
+                            transcript,
+                            clip.get("language", project.get("language", "en")),
+                            video_title=project.get("title", ""),
+                            # The clip's lesson describes it; the score reason
+                            # names its weakness, which is no context for a post.
+                            clip_context=clip.get("semantic_summary")
+                            or clip.get("score_reason", ""),
+                            progress_cb=lambda _stage, _percent, detail: updates.put(
+                                ("progress", detail)
+                            ),
+                        )
                     saved = save_clip_post_text(project_dir, clip["path"], post_text)
                     updates.put(("done", saved))
                 except Exception as exc:
-                    updates.put(("error", str(exc)))
+                    updates.put(("error", exc))
 
             def poll():
                 if not parent.winfo_exists():
@@ -2391,9 +2518,7 @@ def _run_window(restore=None):
                     while True:
                         item = updates.get_nowait()
                         if item[0] == "progress":
-                            change_activity["update"](
-                                activity_id, f"Generating post text · {item[1]}"
-                            )
+                            change_activity["update"](activity_id, f"Writing post text · {item[1]}")
                         elif item[0] == "done":
                             saved = item[1]
                             clip["post_text"] = saved
@@ -2404,26 +2529,37 @@ def _run_window(restore=None):
                             )
                             if copy_button is not None:
                                 copy_button.set_state(True)
-                            self.status.set("Post text regenerated and saved to the project.")
+                            self.status.set("Post text written and saved.")
                             change_activity["finish"](
-                                activity_id, f"Post text regenerated for {Path(clip['path']).name}."
+                                activity_id, f"Post text written for {Path(clip['path']).name}."
                             )
                             return
                         elif item[0] == "error":
                             action_button.set_state(True)
                             error = item[1]
-                            self.status.set(f"Could not regenerate post text: {error}")
+                            self.status.set(f"Post text could not be written: {error}")
                             change_activity["finish"](
                                 activity_id,
                                 f"Post text generation failed for {Path(clip['path']).name}.",
                             )
+                            other = "" if level else self._backup_level("posts", error)
+                            if other and parent.winfo_exists():
+                                self._regenerate_clip_post_text(
+                                    clip,
+                                    post_label,
+                                    action_button,
+                                    parent,
+                                    copy_button,
+                                    change_activity,
+                                    other,
+                                )
                             return
                 except queue.Empty:
                     pass
                 if parent.winfo_exists():
                     parent.after(100, poll)
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._start_request(worker)
             parent.after(100, poll)
 
         def _publish_clip(self, clip, action_button, parent, change_activity):
@@ -2432,14 +2568,12 @@ def _run_window(restore=None):
 
             name = Path(clip["path"]).name
             if not instagram.is_configured():
-                self._alert(
-                    "Instagram publishing is not set up yet.\n\n"
-                    "It needs an Instagram Business or Creator account and an access token "
-                    "saved as the INSTAGRAM_ACCESS_TOKEN Windows user environment variable. "
-                    f"Step-by-step instructions are in {instagram.SETUP_GUIDE} in the app "
-                    "folder. Restart the app after adding the token.",
-                    "info",
-                )
+                if messagebox.askyesno(
+                    APP_NAME,
+                    "Instagram is not connected yet.\n\nThe first time takes about 10 minutes "
+                    "and needs an Instagram Business or Creator account.\n\nOpen Setup now?",
+                ):
+                    self._select_workspace(self.setup_page)
                 return
             caption = clean_post_text(clip.get("post_text", ""))
             try:
@@ -2540,7 +2674,7 @@ def _run_window(restore=None):
                 if parent.winfo_exists():
                     parent.after(150, poll)
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._start_request(worker)
             parent.after(150, poll)
 
         def _edit_clip_post_text(
@@ -2641,7 +2775,7 @@ def _run_window(restore=None):
         def _copy_clip_text(self, clip, window):
             post_text = clean_post_text(clip.get("post_text", ""))
             if not post_text:
-                error = clip.get("post_text_error") or "Generate or edit post text before copying."
+                error = clip.get("post_text_error") or "This clip has no post text yet."
                 self.status.set(str(error))
                 return
             window.clipboard_clear()
@@ -2777,11 +2911,20 @@ def _run_window(restore=None):
                 body,
                 text=(
                     "Type the exact text to put on the cover. Leave it empty and "
-                    "ChatGPT writes the title from the clip, as before."
+                    "ChatGPT writes a title from what is said in the clip."
                     + (
                         "\n\nChatGPT also writes this clip's post text at the same time."
                         if also_post
                         else ""
+                    )
+                    + "\n\nCost: usually "
+                    + jobs.money(
+                        jobs.usual_usd("covers") + (jobs.usual_usd("posts") if also_post else 0)
+                    )
+                    + (
+                        ", a little less with your own cover text."
+                        if also_post
+                        else ", free with your own text."
                     )
                 ),
                 bg=SURF,
@@ -2863,8 +3006,11 @@ def _run_window(restore=None):
             change_activity,
             caption_only=False,
             custom_text="",
+            level="",
         ):
             if not parent.winfo_exists():
+                return
+            if not custom_text and not self._spending_ok():
                 return
             project_dir = self._prepare_cover_clip(clip)
             for action_button in action_buttons:
@@ -2874,7 +3020,7 @@ def _run_window(restore=None):
                 if custom_text
                 else "Regenerating this clip’s cover title…"
                 if caption_only
-                else "Regenerating this clip with the consistent poster style…"
+                else "Making this clip's cover…"
             )
             activity_id = object()
             change_activity["start"](activity_id, "determinate", 0, initial_detail)
@@ -2884,17 +3030,18 @@ def _run_window(restore=None):
                 try:
                     from .cover_generator import generate_reel_cover
 
-                    result = generate_reel_cover(
-                        clip,
-                        project_dir=project_dir,
-                        logo_path=(PROJECT_DIR / "logo.png"),
-                        progress_cb=lambda pct, detail: updates.put(("progress", pct, detail)),
-                        regenerate_caption_only=caption_only,
-                        custom_text=custom_text,
-                    )
+                    with jobs.trying("covers", level or jobs.level("covers")):
+                        result = generate_reel_cover(
+                            clip,
+                            project_dir=project_dir,
+                            logo_path=(PROJECT_DIR / "logo.png"),
+                            progress_cb=lambda pct, detail: updates.put(("progress", pct, detail)),
+                            regenerate_caption_only=caption_only,
+                            custom_text=custom_text,
+                        )
                     updates.put(("done", result))
                 except Exception as exc:
-                    updates.put(("error", str(exc)))
+                    updates.put(("error", exc))
 
             def poll():
                 if not parent.winfo_exists():
@@ -2913,827 +3060,39 @@ def _run_window(restore=None):
                             if result.get("custom_text"):
                                 detail = f"{action_name} ready · Your text: {headline}"
                             else:
-                                theme = (
-                                    result.get("clip_theme") or "SRT theme unavailable"
-                                ).strip()
+                                theme = (result.get("clip_theme") or "not given").strip()
                                 detail = f"{action_name} ready · Theme: {theme} · Title: {headline}"
                             change_activity["finish"](activity_id, detail)
                             for action_button in action_buttons:
                                 action_button.set_state(True)
                             return
                         elif item[0] == "error":
-                            detail = "Cover could not be generated: " + item[1]
+                            detail = f"Cover could not be generated: {item[1]}"
                             self.status.set(detail)
                             change_activity["finish"](activity_id, detail, keep_status=True)
                             for action_button in action_buttons:
                                 action_button.set_state(True)
+                            other = "" if level else self._backup_level("covers", item[1])
+                            if other:
+                                self._regenerate_reel_cover(
+                                    clip,
+                                    poster_box,
+                                    action_buttons,
+                                    status,
+                                    progress,
+                                    parent,
+                                    change_activity,
+                                    caption_only,
+                                    custom_text,
+                                    other,
+                                )
                             return
                 except queue.Empty:
                     pass
                 parent.after(150, poll)
 
-            threading.Thread(target=worker, daemon=True).start()
+            self._start_request(worker)
             parent.after(150, poll)
-
-        # ---------- 10 Takeaways carousel ----------
-        def _show_takeaways(self, project_dir, selected=0):
-            """Studio section: a 10 Takeaways Instagram carousel for one project.
-
-            Slide 1 names the talk, slides 2–11 are one takeaway each. Every slide's
-            text can be edited (redrawn locally) or regenerated (a saved ChatGPT
-            alternative; a new request only when those run out, after asking).
-            """
-            from . import takeaways
-
-            project_dir = Path(project_dir)
-            self._close_project_switcher()
-            for child in self.clips_page.winfo_children():
-                child.destroy()
-            win = tk.Frame(self.clips_page, bg=BG)
-            win.pack(fill="both", expand=True)
-            self.clips_view = win
-            self.clips_project_dir = str(project_dir)
-            self.notebook.select(self.clips_page)
-            project_title = takeaways.project_title(project_dir)
-            data = takeaways.load(project_dir)
-            transcript = takeaways.read_transcript(project_dir)
-            state = {"data": data, "index": max(0, min(selected, takeaways.SLIDE_COUNT - 1))}
-            busy_buttons = []
-
-            head, title_row = section_header(
-                win,
-                STUDIO_BREADCRUMB,
-                "10 Takeaways",
-                (project_title + "  ·  " if project_title else "")
-                + "Instagram carousel: the talk's name, then one slide per key point",
-            )
-            Btn(
-                head,
-                "Back to clips",
-                lambda: self._open_project({"_dir": str(project_dir)}),
-                "secondary",
-                height=36,
-                parent_bg=BG,
-            ).pack(side="right")
-            if data:
-                folder_button = Btn(
-                    head,
-                    "Open slides folder",
-                    lambda: self._open_path(takeaways.folder(project_dir)),
-                    "secondary",
-                    height=36,
-                    parent_bg=BG,
-                )
-                folder_button.pack(side="right", padx=(0, px(8)))
-                # The app designs the look itself (2.9.23): no ChatGPT request.
-                back_button = Btn(
-                    head,
-                    "Previous style",
-                    lambda: change_style(back=True),
-                    "ghost",
-                    height=36,
-                    parent_bg=BG,
-                    enabled=takeaways.can_go_back(data),
-                )
-                back_button.pack(side="right", padx=(0, px(8)))
-                style_button = Btn(
-                    head,
-                    "Shuffle style",
-                    lambda: change_style(back=False),
-                    "secondary",
-                    height=36,
-                    parent_bg=BG,
-                )
-                style_button.pack(side="right", padx=(0, px(8)))
-                busy_buttons.append(style_button)
-                # 2.9.38: tell the app what was wrong with a look.
-                report_button = Btn(
-                    head,
-                    "Report design",
-                    lambda: report_design(),
-                    "ghost",
-                    height=36,
-                    parent_bg=BG,
-                )
-                report_button.pack(side="right", padx=(0, px(8)))
-                busy_buttons.append(report_button)
-                # 2.9.41: optional, one cheap ChatGPT request (asks first).
-                refine_button = Btn(
-                    head,
-                    "Refine with ChatGPT",
-                    lambda: refine_design(),
-                    "ghost",
-                    height=36,
-                    parent_bg=BG,
-                )
-                refine_button.pack(side="right", padx=(0, px(8)))
-                busy_buttons.append(refine_button)
-            generate_button = Btn(
-                head,
-                "Regenerate all" if data else "Generate with ChatGPT",
-                lambda: generate_all(),
-                "secondary" if data else "primary",
-                height=36,
-                parent_bg=BG,
-                enabled=bool(transcript),
-            )
-            generate_button.pack(side="right", padx=(0, px(8)))
-            busy_buttons.append(generate_button)
-            self._finish_studio_header(title_row, project_title)
-            tk.Frame(win, bg=T["line"], height=1).pack(fill="x")
-
-            status = tk.Label(
-                win, text="", bg=BG, fg=ACCENT_H, font=(SEMI, 9), anchor="w", justify="left"
-            )
-            status.pack(fill="x", padx=px(26), pady=(px(10), 0))
-            progress = ttk.Progressbar(
-                win, mode="indeterminate", style="Dark.Horizontal.TProgressbar"
-            )
-            body = tk.Frame(win, bg=BG)
-            body.pack(fill="both", expand=True, padx=px(26), pady=(px(8), px(16)))
-
-            def set_status(text, color=None):
-                if win.winfo_exists():
-                    status.configure(text=text, fg=color or ACCENT_H)
-
-            def set_busy(busy, text=""):
-                for button in busy_buttons:
-                    try:
-                        button.set_state(not busy)
-                    except tk.TclError:
-                        pass
-                if busy:
-                    progress.pack(fill="x", padx=px(26), pady=(px(6), 0), before=body)
-                    progress.start(12)
-                    set_status(text)
-                else:
-                    progress.stop()
-                    progress.pack_forget()
-
-            def run_in_background(work, on_done, busy_text):
-                """Run ``work(progress)`` on a thread; ``on_done(result, error)`` on Tk."""
-                updates = queue.Queue()
-                set_busy(True, busy_text)
-
-                def worker():
-                    try:
-                        result = work(lambda detail: updates.put(("progress", detail)))
-                        updates.put(("done", result))
-                    except Exception as exc:
-                        updates.put(("error", str(exc)))
-
-                def poll():
-                    if not win.winfo_exists():
-                        return
-                    try:
-                        while True:
-                            kind, value = updates.get_nowait()
-                            if kind == "progress":
-                                set_status(value)
-                                continue
-                            set_busy(False)
-                            if kind == "done":
-                                on_done(value, None)
-                            else:
-                                on_done(None, value)
-                            return
-                    except queue.Empty:
-                        pass
-                    win.after(150, poll)
-
-                threading.Thread(target=worker, daemon=True).start()
-                win.after(150, poll)
-
-            def generate_all():
-                question = (
-                    "Ask ChatGPT for the 10 takeaways of this talk?\n\n"
-                    "One request reads the transcript once: "
-                    f"{takeaways.cost_note(transcript)}."
-                )
-                if state["data"]:
-                    question += "\n\nThis replaces every slide, including text you edited."
-                if not messagebox.askyesno(APP_NAME, question):
-                    return
-
-                def done(result, error):
-                    if error:
-                        set_status("Takeaways not generated: " + error, ERR)
-                        return
-                    self._show_takeaways(project_dir, 0)
-
-                run_in_background(
-                    lambda report: takeaways.generate(project_dir, progress_cb=report),
-                    done,
-                    "Asking ChatGPT for the 10 takeaways…",
-                )
-
-            if not data:
-                outer, inner = card(body)
-                outer.pack(fill="x")
-                tk.Label(
-                    inner,
-                    text="No takeaways post yet",
-                    bg=SURF,
-                    fg=FG,
-                    font=(SEMI, 13),
-                    anchor="w",
-                ).pack(fill="x")
-                message = (
-                    "Generate with ChatGPT reads this talk's transcript once and writes an "
-                    "11-slide carousel: slide 1 names the talk, slides 2–11 each give one key "
-                    "takeaway. You can then edit the text on any slide or regenerate it. "
-                    f"Estimated cost: {takeaways.cost_note(transcript)}, once."
-                    if transcript
-                    else "This project has no transcript, so there is nothing to take "
-                    "the points from."
-                )
-                tk.Label(
-                    inner,
-                    text=message,
-                    bg=SURF,
-                    fg=MUTED,
-                    font=(SANS, 10),
-                    anchor="w",
-                    justify="left",
-                    wraplength=px(720),
-                ).pack(fill="x", pady=(px(6), 0))
-                return
-
-            # ---- slide strip ----
-            strip_outer = tk.Frame(body, bg=BG)
-            strip_outer.pack(fill="x")
-            strip_canvas = tk.Canvas(strip_outer, bg=BG, highlightthickness=0, height=px(112))
-            strip_bar = ttk.Scrollbar(strip_outer, orient="horizontal", command=strip_canvas.xview)
-            strip_canvas.configure(xscrollcommand=strip_bar.set)
-            strip_canvas.pack(fill="x")
-            strip = tk.Frame(strip_canvas, bg=BG)
-            strip_canvas.create_window((0, 0), window=strip, anchor="nw")
-
-            def sync_strip(_event=None):
-                strip_canvas.configure(scrollregion=strip_canvas.bbox("all"))
-                if strip.winfo_reqwidth() > strip_canvas.winfo_width():
-                    if not strip_bar.winfo_manager():
-                        strip_bar.pack(fill="x")
-                elif strip_bar.winfo_manager():
-                    strip_bar.pack_forget()
-
-            strip.bind("<Configure>", sync_strip)
-            strip_canvas.bind("<Configure>", sync_strip)
-            strip_canvas.bind(
-                "<Shift-MouseWheel>",
-                lambda e: strip_canvas.xview_scroll(-1 if e.delta > 0 else 1, "units"),
-            )
-            thumbs = []
-
-            def photo(index, size):
-                from PIL import Image, ImageTk
-
-                path = takeaways.slide_path(project_dir, index)
-                if not path.is_file():
-                    # Draw every missing slide in one browser run (2.9.29).
-                    takeaways.render_missing(project_dir, state["data"])
-                with Image.open(path) as opened:
-                    image = opened.convert("RGB").resize((size, size), Image.Resampling.LANCZOS)
-                return ImageTk.PhotoImage(image, name=f"mwn_takeaway_{index}_{time.time_ns()}")
-
-            for index in range(takeaways.SLIDE_COUNT):
-                frame = tk.Frame(strip, bg=BG, highlightthickness=px(3), bd=0)
-                frame.pack(side="left", padx=(0, px(8)), pady=px(2))
-                label = tk.Label(frame, bg=BG, bd=0, cursor="hand2")
-                label.pack()
-                label.bind("<Button-1>", lambda _e, i=index: select(i))
-                thumbs.append((frame, label))
-
-            def refresh_thumb(index):
-                frame, label = thumbs[index]
-                image = photo(index, px(92))
-                label.configure(image=image)
-                label.image = image
-
-            # ---- preview + editor ----
-            main = tk.Frame(body, bg=BG)
-            main.pack(fill="both", expand=True, pady=(px(12), 0))
-            preview = tk.Label(main, bg=BG, bd=0)
-            preview.pack(side="left", anchor="n")
-            editor_outer, editor = card(main)
-            editor_outer.pack(side="left", fill="both", expand=True, padx=(px(18), 0))
-
-            slide_heading = tk.Label(editor, bg=SURF, fg=FG, font=(SEMI, 12), anchor="w")
-            slide_heading.pack(fill="x")
-            title_caption = tk.Label(editor, bg=SURF, fg=MUTED, font=(SEMI, 9), anchor="w")
-            title_caption.pack(fill="x", pady=(px(10), px(3)))
-            title_var = tk.StringVar()
-            title_entry = tk.Entry(
-                editor,
-                textvariable=title_var,
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=BORDER,
-                highlightcolor=ACCENT,
-                font=(SANS, 11),
-            )
-            title_entry.pack(fill="x", ipady=px(5))
-            body_caption = tk.Label(editor, bg=SURF, fg=MUTED, font=(SEMI, 9), anchor="w")
-            body_caption.pack(fill="x", pady=(px(10), px(3)))
-            body_text = tk.Text(
-                editor,
-                height=3,
-                wrap="word",
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=BORDER,
-                highlightcolor=ACCENT,
-                font=(SANS, 11),
-                padx=px(6),
-                pady=px(5),
-            )
-            body_text.pack(fill="x")
-            slide_actions = tk.Frame(editor, bg=SURF)
-            slide_actions.pack(fill="x", pady=(px(12), 0))
-            save_button = Btn(
-                slide_actions, "Save text", lambda: save_slide(), "primary", height=36
-            )
-            save_button.pack(side="left")
-            regen_button = Btn(
-                slide_actions,
-                "Regenerate this slide",
-                lambda: regenerate(),
-                "secondary",
-                height=36,
-            )
-            regen_button.pack(side="left", padx=(px(8), 0))
-            busy_buttons += [save_button, regen_button]
-            regen_hint = tk.Label(
-                editor,
-                bg=SURF,
-                fg=DIM,
-                font=(SANS, 9),
-                anchor="w",
-                justify="left",
-                wraplength=px(460),
-            )
-            regen_hint.pack(fill="x", pady=(px(6), 0))
-
-            tk.Frame(editor, bg=T["line"], height=1).pack(fill="x", pady=(px(14), px(10)))
-            caption_head = tk.Frame(editor, bg=SURF)
-            caption_head.pack(fill="x")
-            tk.Label(caption_head, text="Post caption", bg=SURF, fg=FG, font=(SEMI, 11)).pack(
-                side="left"
-            )
-            caption_text = tk.Text(
-                editor,
-                height=5,
-                wrap="word",
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                highlightthickness=1,
-                highlightbackground=BORDER,
-                highlightcolor=ACCENT,
-                font=(SANS, 10),
-                padx=px(6),
-                pady=px(5),
-            )
-            caption_text.pack(fill="both", expand=True, pady=(px(6), 0))
-
-            def show_caption():
-                caption_text.delete("1.0", "end")
-                caption_text.insert("1.0", takeaways.caption(state["data"]))
-
-            def copy_caption():
-                text = caption_text.get("1.0", "end").strip()
-                self.clipboard_clear()
-                self.clipboard_append(text)
-                set_status("Caption copied.")
-
-            def save_caption():
-                text = caption_text.get("1.0", "end").strip()
-                data = state["data"]
-                data["caption_custom"] = (
-                    "" if text == takeaways.build_caption(data).strip() else text
-                )
-                takeaways.save(project_dir, data)
-                set_status("Caption saved.")
-
-            def reset_caption():
-                state["data"]["caption_custom"] = ""
-                takeaways.save(project_dir, state["data"])
-                show_caption()
-                set_status("Caption rebuilt from the slides.")
-
-            # Beside the heading, so a short window never hides them.
-            Btn(caption_head, "Copy caption", copy_caption, "primary", height=32).pack(side="right")
-            Btn(caption_head, "Save caption", save_caption, "secondary", height=32).pack(
-                side="right", padx=(0, px(8))
-            )
-            Btn(caption_head, "Rebuild from slides", reset_caption, "ghost", height=32).pack(
-                side="right", padx=(0, px(8))
-            )
-
-            def select(index):
-                state["index"] = index
-                for i, (frame, _label) in enumerate(thumbs):
-                    frame.configure(
-                        highlightbackground=ACCENT if i == index else BG,
-                        highlightcolor=ACCENT if i == index else BG,
-                    )
-                image = photo(index, px(430))
-                preview.configure(image=image)
-                preview.image = image
-                data = state["data"]
-                if index == 0:
-                    slide_heading.configure(text="Slide 1 of 11 · Title slide")
-                    title_caption.configure(text="Name of the talk")
-                    body_caption.configure(text="Line under the name (optional)")
-                    title_var.set(data["cover"].get("title", ""))
-                    body_value = data["cover"].get("subtitle", "")
-                    options = len(data.get("title_options") or [])
-                    regen_hint.configure(
-                        text=f"Regenerate shows the next of ChatGPT's {options + 1} title "
-                        "options (no new request)."
-                        if options
-                        else "No other saved titles. Type your own name above."
-                    )
-                else:
-                    point = data["points"][index - 1]
-                    slide_heading.configure(text=f"Slide {index + 1} of 11 · Takeaway {index}")
-                    title_caption.configure(text="Title")
-                    body_caption.configure(text="Text")
-                    title_var.set(point["title"])
-                    body_value = point["body"]
-                    spare = len(data.get("alternates") or [])
-                    regen_hint.configure(
-                        text=(
-                            f"Regenerate swaps in another takeaway ChatGPT found in this talk "
-                            f"({spare} saved, no new request)."
-                            if spare
-                            else "No saved takeaways left: Regenerate asks ChatGPT for 4 more "
-                            f"({takeaways.cost_note(transcript)}, you'll be asked first)."
-                        )
-                    )
-                body_text.delete("1.0", "end")
-                body_text.insert("1.0", body_value)
-
-            def after_change(index, message):
-                # A point's new text can change the sizes all point slides share,
-                # so every thumbnail is reloaded from its file (2.9.28).
-                for other in range(takeaways.SLIDE_COUNT):
-                    refresh_thumb(other)
-                select(index)
-                if not state["data"].get("caption_custom"):
-                    show_caption()
-                set_status(message, OK)
-
-            def save_slide():
-                index = state["index"]
-                title, body = title_var.get(), body_text.get("1.0", "end")
-
-                def done(result, error):
-                    if error:
-                        set_status(f"Slide {index + 1} not saved: {error}", ERR)
-                        return
-                    state["data"] = result
-                    after_change(index, f"Slide {index + 1} saved." + render_note())
-
-                # Designed slides are drawn by the browser, which takes a few
-                # seconds, so the window stays responsive meanwhile (2.9.29).
-                run_in_background(
-                    lambda _report: takeaways.edit_slide(
-                        project_dir, state["data"], index, title, body
-                    ),
-                    done,
-                    f"Saving slide {index + 1} and redrawing…",
-                )
-
-            def render_note():
-                problem = takeaways.last_render_problem
-                return f" Drawn in the classic look: {problem}" if problem else ""
-
-            def regenerate():
-                index = state["index"]
-                data = state["data"]
-                if takeaways.needs_request_to_regenerate(data, index):
-                    question = (
-                        "All of ChatGPT's saved takeaways for this talk have been used.\n\n"
-                        "Ask ChatGPT for 4 more? One request reads the transcript again: "
-                        f"{takeaways.cost_note(transcript)}."
-                    )
-                    if not messagebox.askyesno(APP_NAME, question):
-                        return
-
-                def done(result, error):
-                    if error:
-                        set_status(f"Slide {index + 1} not regenerated: {error}", ERR)
-                        return
-                    state["data"] = result
-                    after_change(index, f"Slide {index + 1} regenerated." + render_note())
-
-                run_in_background(
-                    lambda report: takeaways.regenerate_slide(
-                        project_dir, data, index, progress_cb=report
-                    ),
-                    done,
-                    f"Regenerating slide {index + 1}…",
-                )
-
-            def style_note():
-                return f"Style: {takeaways.current_style(state['data'])['name']}"
-
-            def change_style(back):
-                def done(result, error):
-                    if error:
-                        set_status("Style not changed: " + error, ERR)
-                        return
-                    state["data"] = result
-                    for index in range(takeaways.SLIDE_COUNT):
-                        refresh_thumb(index)
-                    select(state["index"])
-                    back_button.set_state(takeaways.can_go_back(result))
-                    set_status(
-                        style_note()
-                        + " · designed by the app, no ChatGPT request."
-                        + render_note(),
-                        OK,
-                    )
-
-                change = takeaways.previous_style if back else takeaways.shuffle_style
-                back_button.set_state(False)
-                run_in_background(
-                    lambda _report: change(project_dir, state["data"]),
-                    done,
-                    "Redrawing all 11 slides in the previous style…"
-                    if back
-                    else "Designing a new style and redrawing all 11 slides…",
-                )
-
-            def report_design():
-                """Ask what is wrong with the current look, save it, and
-                (by default) shuffle to a new look that avoids it."""
-                d = tk.Toplevel(win)
-                d.withdraw()
-                d.title("Report design")
-                d.configure(bg=SURF)
-                d.transient(win)
-                d.resizable(False, False)
-                box = tk.Frame(d, bg=SURF, padx=px(26), pady=px(22))
-                box.pack()
-                tk.Label(
-                    box,
-                    text="WHAT DON'T YOU LIKE?",
-                    bg=SURF,
-                    fg=ACCENT_H,
-                    font=(SEMI, 8),
-                    anchor="w",
-                ).pack(fill="x")
-                tk.Label(
-                    box,
-                    text=(
-                        f"{style_note()} (slide {state['index'] + 1}). The report is saved with a copy "
-                        "of the slide so the designs can be improved, and shuffles skip looks like it."
-                    ),
-                    bg=SURF,
-                    fg=MUTED,
-                    font=(SANS, 9),
-                    justify="left",
-                    wraplength=px(400),
-                    anchor="w",
-                ).pack(fill="x", pady=(px(4), px(10)))
-                choices = {}
-                for key, (label, _keys) in takeaways.FEEDBACK_PARTS.items():
-                    choices[key] = tk.BooleanVar(value=False)
-                    tk.Checkbutton(
-                        box,
-                        text=label,
-                        variable=choices[key],
-                        bg=SURF,
-                        fg=FG,
-                        activebackground=SURF,
-                        activeforeground=FG,
-                        selectcolor=SURF2,
-                        font=(SANS, 10),
-                        bd=0,
-                        highlightthickness=0,
-                        cursor="hand2",
-                        anchor="w",
-                    ).pack(fill="x")
-                tk.Label(
-                    box, text="NOTE (OPTIONAL)", bg=SURF, fg=ACCENT_H, font=(SEMI, 8), anchor="w"
-                ).pack(fill="x", pady=(px(12), px(4)))
-                note_frame = tk.Frame(
-                    box, bg=SURF2, highlightbackground=BORDER, highlightthickness=1
-                )
-                note_frame.pack(fill="x")
-                note = tk.Text(
-                    note_frame,
-                    width=44,
-                    height=4,
-                    wrap="word",
-                    bg=SURF2,
-                    fg=FG,
-                    insertbackground=FG,
-                    relief="flat",
-                    bd=0,
-                    highlightthickness=0,
-                    font=(SANS, 10),
-                    selectbackground=ACCENT,
-                    selectforeground=T["on_accent"],
-                )
-                note.pack(fill="x", padx=px(10), pady=px(8))
-                shuffle_after = tk.BooleanVar(value=True)
-                tk.Checkbutton(
-                    box,
-                    text="Shuffle to a new style after saving",
-                    variable=shuffle_after,
-                    bg=SURF,
-                    fg=FG,
-                    activebackground=SURF,
-                    activeforeground=FG,
-                    selectcolor=SURF2,
-                    font=(SANS, 10),
-                    bd=0,
-                    highlightthickness=0,
-                    cursor="hand2",
-                    anchor="w",
-                ).pack(fill="x", pady=(px(10), 0))
-                buttons = tk.Frame(box, bg=SURF)
-                buttons.pack(fill="x", pady=(px(18), 0))
-
-                def save_report(event=None):
-                    parts = [key for key, var in choices.items() if var.get()]
-                    text = note.get("1.0", "end").strip()
-                    again = shuffle_after.get()
-                    d.destroy()
-                    try:
-                        takeaways.report_design(
-                            project_dir, state["data"], state["index"], parts, text
-                        )
-                    except OSError as exc:
-                        set_status(f"Report not saved: {exc}", ERR)
-                        return
-                    if again:
-                        change_style(back=False)
-                    else:
-                        set_status("Report saved. Shuffles will skip looks like this one.", OK)
-
-                Btn(
-                    buttons, "Cancel", d.destroy, "secondary", padx=14, height=34, parent_bg=SURF
-                ).pack(side="right", padx=(px(6), 0))
-                Btn(
-                    buttons,
-                    "Save report",
-                    save_report,
-                    "primary",
-                    padx=16,
-                    height=34,
-                    parent_bg=SURF,
-                ).pack(side="right")
-                d.update_idletasks()
-                x = win.winfo_rootx() + (win.winfo_width() - d.winfo_reqwidth()) // 2
-                y = win.winfo_rooty() + (win.winfo_height() - d.winfo_reqheight()) // 2
-                d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-                d.deiconify()
-                dark_titlebar(d, SURF)
-                d.bind("<Escape>", lambda e: d.destroy())
-                d.grab_set()
-                note.focus_set()
-
-            def refine_design():
-                """Offer one small ChatGPT request that looks at the current cover
-                and adds its own Islamic ornament to this design. Nothing is
-                sent unless the user presses Send."""
-                if not takeaways.can_refine(state["data"]):
-                    set_status("This older look can't be refined. Shuffle to a new style first.", ERR)
-                    return
-                d = tk.Toplevel(win)
-                d.withdraw()
-                d.title("Refine with ChatGPT")
-                d.configure(bg=SURF)
-                d.transient(win)
-                d.resizable(False, False)
-                box = tk.Frame(d, bg=SURF, padx=px(26), pady=px(22))
-                box.pack()
-                tk.Label(
-                    box,
-                    text="REFINE THE DESIGN WITH CHATGPT",
-                    bg=SURF,
-                    fg=ACCENT_H,
-                    font=(SEMI, 8),
-                    anchor="w",
-                ).pack(fill="x")
-                typical, most = takeaways.refine_estimate(state["data"])
-                tk.Label(
-                    box,
-                    text=(
-                        f"{style_note()}.\n\nChatGPT ({takeaways.OPENAI_CHEAP_MODEL}, the cheapest "
-                        "model) looks at this cover and draws extra Islamic ornament for "
-                        "this design: star rosettes, strapwork bands, borders, crescents, "
-                        "lanterns or details on its arches and domes, following a new random "
-                        "brief each time (drawing style, motif, placement, feel). The look, colours and "
-                        "frame stay; the ornament never covers the logo, number or text. "
-                        f"One request, about {typical:,} tokens ({most:,} at most): well "
-                        "under $0.01. Previous style undoes it."
-                    ),
-                    bg=SURF,
-                    fg=MUTED,
-                    font=(SANS, 9),
-                    justify="left",
-                    wraplength=px(400),
-                    anchor="w",
-                ).pack(fill="x", pady=(px(4), px(10)))
-                tk.Label(
-                    box,
-                    text="DIRECTION (OPTIONAL), E.G. STAR BORDER, MORE LANTERNS",
-                    bg=SURF,
-                    fg=ACCENT_H,
-                    font=(SEMI, 8),
-                    anchor="w",
-                ).pack(fill="x", pady=(px(4), px(4)))
-                entry_frame = tk.Frame(
-                    box, bg=SURF2, highlightbackground=BORDER, highlightthickness=1
-                )
-                entry_frame.pack(fill="x")
-                direction = tk.Entry(
-                    entry_frame,
-                    bg=SURF2,
-                    fg=FG,
-                    insertbackground=FG,
-                    relief="flat",
-                    bd=0,
-                    highlightthickness=0,
-                    font=(SANS, 10),
-                )
-                direction.pack(fill="x", padx=px(10), pady=px(8))
-                buttons = tk.Frame(box, bg=SURF)
-                buttons.pack(fill="x", pady=(px(18), 0))
-
-                def send(event=None):
-                    text = direction.get().strip()[:160]
-                    d.destroy()
-
-                    def done(result, error):
-                        if error:
-                            set_status("Not refined: " + error, ERR)
-                            return
-                        state["data"] = result
-                        for index in range(takeaways.SLIDE_COUNT):
-                            refresh_thumb(index)
-                        select(state["index"])
-                        back_button.set_state(takeaways.can_go_back(result))
-                        idea = (result.get("last_refine") or {}).get("idea")
-                        set_status(
-                            style_note()
-                            + (f" · ChatGPT: {idea}" if idea else " · refined by ChatGPT")
-                            + render_note(),
-                            OK,
-                        )
-
-                    back_button.set_state(False)
-                    run_in_background(
-                        lambda _report: takeaways.refine_style(project_dir, state["data"], text),
-                        done,
-                        "ChatGPT is adding ornament to this design (one small request)…",
-                    )
-
-                Btn(
-                    buttons, "Cancel", d.destroy, "secondary", padx=14, height=34, parent_bg=SURF
-                ).pack(side="right", padx=(px(6), 0))
-                Btn(
-                    buttons,
-                    "Send to ChatGPT",
-                    send,
-                    "primary",
-                    padx=16,
-                    height=34,
-                    parent_bg=SURF,
-                ).pack(side="right")
-                d.update_idletasks()
-                x = win.winfo_rootx() + (win.winfo_width() - d.winfo_reqwidth()) // 2
-                y = win.winfo_rooty() + (win.winfo_height() - d.winfo_reqheight()) // 2
-                d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-                d.deiconify()
-                dark_titlebar(d, SURF)
-                d.bind("<Escape>", lambda e: d.destroy())
-                d.bind("<Return>", send)
-                d.grab_set()
-                direction.focus_set()
-
-            for index in range(takeaways.SLIDE_COUNT):
-                refresh_thumb(index)
-            show_caption()
-            select(state["index"])
-            set_status(
-                style_note() + ". Click a slide to edit its text or regenerate it; Shuffle "
-                "style gives every slide a new look (free). Slides are 1080 × 1080 PNGs in the "
-                "project's takeaways folder.",
-                MUTED,
-            )
 
         # ---------- studio header ----------
         def _finish_studio_header(self, title_row, project_title):
@@ -3913,7 +3272,7 @@ def _run_window(restore=None):
             """Show as much of the post as fits the fixed-height panel.
 
             When it does not fit, the caption is shortened with "…" and the
-            hashtag line is kept. Edit post and Copy post use the full text.
+            hashtag line is kept. Edit and Copy post text use the full text.
             """
             if not label.winfo_exists():
                 return
@@ -3959,6 +3318,30 @@ def _run_window(restore=None):
             except OSError as exc:
                 self._alert(f"Could not open {Path(path).name}: {exc}", "warn")
 
+        def _popup_menu(self, anchor, items):
+            """Open a menu under ``anchor``: (label, command) pairs, or None for a line."""
+            if self.open_menu is not None:
+                self.open_menu.destroy()
+            menu = self.open_menu = tk.Menu(
+                self,
+                tearoff=0,
+                bg=SURF,
+                fg=FG,
+                activebackground=ACCENT,
+                activeforeground=T["on_accent"],
+                disabledforeground=DIM,
+                font=(SANS, 10),
+            )
+            for item in items:
+                if item is None:
+                    menu.add_separator()
+                    continue
+                label, command = item
+                menu.add_command(
+                    label=label, command=command, state="normal" if command else "disabled"
+                )
+            menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height())
+
         def _transcript_menu_button(self, parent, project_dir):
             """Header button listing the project's Whisper transcript files."""
             if not project_dir or not Path(project_dir).is_dir():
@@ -3966,30 +3349,13 @@ def _run_window(restore=None):
             files = project_transcript_files(project_dir)
             if not files:
                 return None
-            menu = tk.Menu(
-                self,
-                tearoff=0,
-                bg=SURF,
-                fg=FG,
-                activebackground=ACCENT,
-                activeforeground=T["on_accent"],
-                font=(SANS, 10),
-            )
-            for label, path in files:
-                menu.add_command(label=label, command=lambda p=path: self._open_path(p))
-            menu.add_separator()
-            menu.add_command(
-                label="Show in File Explorer",
-                command=lambda p=files[0][1]: reveal_in_explorer(p),
-            )
-            holder = []
+            items = [(label, lambda p=path: self._open_path(p)) for label, path in files]
+            items += [None, ("Show in folder", lambda p=files[0][1]: reveal_in_explorer(p))]
 
             def show_menu():
-                button = holder[0]
-                menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+                self._popup_menu(button, items)
 
-            button = Btn(parent, "Transcript", show_menu, "secondary", height=36, parent_bg=BG)
-            holder.append(button)
+            button = Btn(parent, "Transcript  ▾", show_menu, "secondary", height=36, parent_bg=BG)
             return button
 
         def _open_clip_transcript(self, clip):
@@ -4029,15 +3395,15 @@ def _run_window(restore=None):
             if self._busy():
                 self._alert(
                     "Another job is running (a transcription or clip creation). Wait for it to "
-                    "finish, then try again. Whisper and clip analysis never run at the same "
-                    "time, so each gets the computer's full memory.",
+                    "finish, then try again. Only one runs at a time, so it gets the computer's "
+                    "full memory.",
                     "warn",
                 )
                 return
             if self.whisper_jobs:
                 self._alert(
-                    "A clip is being re-transcribed with Whisper in the Clip editor. Wait "
-                    "for it to finish so Whisper's memory is free, then try again.",
+                    "A clip is being transcribed again in the clip editor. Wait for it to "
+                    "finish, then try again.",
                     "warn",
                 )
                 return
@@ -4061,9 +3427,9 @@ def _run_window(restore=None):
                 message = (
                     "Find more clips in this project's saved transcript?\n\n"
                     f"All {len(clips)} existing clips are kept with their captions, trims, "
-                    "covers and post text. ChatGPT is told which moments they cover and "
-                    "looks for other ones; any new clip that repeats one is skipped. "
-                    "Whisper does not run.\n\n"
+                    "covers and post text. The app looks for moments they don't cover; "
+                    "any new clip that repeats one is skipped. "
+                    "The talk is not transcribed again.\n\n"
                 )
             else:
                 message = "Create Instagram clips from this project's saved transcript?\n\n"
@@ -4072,8 +3438,14 @@ def _run_window(restore=None):
                         "This project was transcribed without clips, so its video is "
                         "downloaded from YouTube first.\n\n"
                     )
-                message += "Whisper does not run again.\n\n"
+                message += "The talk is not transcribed again.\n\n"
+            if jobs.uses_chatgpt("clips"):
+                message += f"ChatGPT chooses the clips: {jobs.level_label('clips')}.\n\n"
+            else:
+                message += "The clips are chosen on this PC, free.\n\n"
             if not messagebox.askyesno(APP_NAME, message + options):
+                return
+            if jobs.uses_chatgpt("clips") and not self._spending_ok():
                 return
             self.cancelled = False
             self.finished = False
@@ -4134,8 +3506,8 @@ def _run_window(restore=None):
             tk.Label(
                 panel,
                 text=(
-                    "Runs in its own process without Whisper, so the local AI model has the "
-                    "memory to itself. Clips appear here as soon as they are rendered."
+                    "You can keep using the app meanwhile. Clips appear here as soon as they "
+                    "are ready."
                 ),
                 bg=SURF,
                 fg=MUTED,
@@ -4865,7 +4237,7 @@ def _run_window(restore=None):
                     finally:
                         session["busy"] = False
 
-                threading.Thread(target=worker, daemon=True).start()
+                self._start_request(worker)
 
             def save(request):
                 session["busy"] = True
@@ -4923,16 +4295,16 @@ def _run_window(restore=None):
                                 updated,
                                 edited,
                                 updated.get("language", "en"),
-                                lambda f: progress(f, "Re-rendering clip"),
+                                lambda f: progress(f, "Updating the clip"),
                                 new_style=new_style,
                             )
                             message = (
                                 (
-                                    "Captions saved and clip re-rendered"
+                                    "Captions saved and clip updated"
                                     if plan["captions_changed"]
-                                    else "Trim saved and clip re-rendered"
+                                    else "Trim saved and clip updated"
                                     if plan["trimmed"]
-                                    else "Clip re-rendered"
+                                    else "Clip updated"
                                 )
                                 + (
                                     " with the trim"
@@ -4960,7 +4332,7 @@ def _run_window(restore=None):
                     finally:
                         session["busy"] = False
 
-                threading.Thread(target=worker, daemon=True).start()
+                self._start_request(worker)
 
             def drain():
                 while True:
@@ -5051,7 +4423,7 @@ def _run_window(restore=None):
             self.destroy()
             os._exit(0)
 
-        def _update_components(self):
+        def _update_components(self, done=None):
             if self._busy():
                 return
             self._set_busy(True)
@@ -5071,6 +4443,8 @@ def _run_window(restore=None):
                     )
                 except Exception as ex:
                     self.q.put(("idle", f"Update failed: {ex}"))
+                if done:
+                    self.q.put(("ui_call", done))
 
             threading.Thread(target=run, daemon=True).start()
 
@@ -5081,6 +4455,8 @@ def _run_window(restore=None):
             if not YT_RE.match(url):
                 self.status.set("Paste a valid YouTube link (youtube.com or youtu.be).")
                 self.entry.focus_set()
+                return
+            if self.make_clips.get() and jobs.uses_chatgpt("clips") and not self._spending_ok():
                 return
             self.cancel.clear()
             self.text.delete("1.0", "end")
@@ -5185,6 +4561,8 @@ def _run_window(restore=None):
                         self.bar.set(val)
                         self.pct.config(text=f"{val:.0f}%" if val > 0 else "")
                         self._update_clip_job_view(bar=val)
+                    elif kind == "ui_call":
+                        val()
                     elif kind == "project_saved":
                         self._show_projects(select=False)
                     elif kind == "clip_job_done":

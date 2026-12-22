@@ -22,7 +22,7 @@ class AnalysisBackendTests(unittest.TestCase):
                 MESSAGES, SCHEMA, None, None, 20, num_predict=768, label="pass1 chunk 1/3"
             )
         self.assertEqual(result, {"ok": 1})
-        self.assertEqual(model, clip_engine.OPENAI_RESPONSE_MODEL)
+        self.assertEqual(model, clip_engine.jobs.model("clips"))
         local.assert_not_called()
         kwargs = openai.call_args.kwargs
         self.assertEqual(kwargs["schema_name"], "pass1_chunk_1_3")
@@ -49,7 +49,7 @@ class AnalysisBackendTests(unittest.TestCase):
                 MESSAGES, SCHEMA, None, lambda *args: progress.append(args), 72
             )
         self.assertEqual(result, ({"ok": 3}, "qwen"))
-        self.assertIn("using the local model", progress[-1][2])
+        self.assertIn("using the AI on this PC", progress[-1][2])
 
     def test_reason_cap_only_applies_to_local_scores(self):
         # Real ChatGPT reason for a clip it scored 81; the cap made it 55.

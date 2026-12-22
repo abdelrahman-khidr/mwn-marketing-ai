@@ -22,6 +22,14 @@ DEFAULTS: dict[str, Any] = {
     "random_caption_styles": True,
     # Interface colors: "dark" (original) or "light" (white with the logo's blue).
     "theme": "dark",
+    # The Setup tab's last test of each service: state, text, date and a short
+    # hash that tells whether the key changed since. Never a key (2.9.53).
+    "connection_checks": {},
+    # The Setup tab's choices, only where they differ from jobs.py's defaults:
+    # {job: level} and {job: backup}, and the monthly amount to warn at (0: none).
+    "job_levels": {},
+    "job_backups": {},
+    "spend_limit_usd": 0.0,
 }
 
 

@@ -144,7 +144,7 @@ class PostTextTests(unittest.TestCase):
             "neighbors understand each other. Shared goals can turn disagreement into cooperation."
         )
         with patch.dict(os.environ, {}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "OPENAI_API_KEY"):
+            with self.assertRaisesRegex(RuntimeError, "Connect it under Setup"):
                 _post_text(transcript, "en")
         with patch(
             "mwn_app.clip_engine._request_openai_post",
@@ -162,7 +162,7 @@ class PostTextTests(unittest.TestCase):
             "hashtags": ["Patience", "Community", "Disagreement", "Listening", "Mercy"],
         }
         with patch("mwn_app.clip_engine._request_openai_post", return_value=response):
-            with self.assertRaisesRegex(RuntimeError, "quality checks"):
+            with self.assertRaisesRegex(RuntimeError, "checks twice"):
                 _post_text(
                     "Patience helps a community listen through disagreement and show mercy.", "en"
                 )
@@ -237,7 +237,7 @@ class PostTextTests(unittest.TestCase):
             "hashtags": ["Patience", "Community", "Listening", "Neighbors", "Mercy"],
         }
         with patch("mwn_app.clip_engine._request_openai_post", return_value=response) as request:
-            with self.assertRaisesRegex(RuntimeError, r"quality checks.*characters long"):
+            with self.assertRaisesRegex(RuntimeError, r"checks twice.*characters long"):
                 _post_text("Patience helps neighbors listen and show mercy.", "en")
         self.assertEqual(request.call_count, 2)
 
@@ -257,19 +257,19 @@ class PostTextTests(unittest.TestCase):
         self.assertIn("#Prayer", tags)
 
     def test_post_error_card_text_has_one_hint_and_whole_words(self):
-        # An error that already says to regenerate gets no second hint.
+        # An error that already says how to try again gets no second hint.
         own_hint = post_error_message(
-            "ChatGPT's post copy did not pass quality checks after one retry: the caption was "
-            "a single sentence. Regenerate the post text to try again."
+            "ChatGPT's post text did not pass the checks twice: the caption was "
+            "a single sentence. To try again: More, then Write post text."
         )
-        self.assertEqual(own_hint.lower().count("regenerate"), 1)
-        self.assertTrue(own_hint.endswith("try again."))
+        self.assertEqual(own_hint.lower().count("try again"), 1)
+        self.assertTrue(own_hint.endswith("Write post text."))
         # A long error is shortened at a word boundary, then gets exactly one hint.
         long_error = post_error_message("network detail " * 40)
-        body = long_error.removesuffix(" Use Regenerate post text to retry.")
+        body = long_error.removesuffix(" To try again: More, then Write post text.")
         self.assertNotEqual(body, long_error)
         self.assertTrue(body.endswith("detail…"))
-        self.assertEqual(long_error.lower().count("regenerate"), 1)
+        self.assertEqual(long_error.lower().count("try again"), 1)
 
     def test_rendering_clips_writes_no_post_text(self):
         """2.9.6: post text is made only when the user presses "Post text"."""

@@ -27,13 +27,10 @@ Keep this token private: anyone with it can post to your account.
 
 ## 3. Give the token to the app
 
-Save it as a Windows user environment variable named `INSTAGRAM_ACCESS_TOKEN`, the same way as `OPENAI_API_KEY`:
+1. Open the app's **Setup** tab and find **Instagram**.
+2. Press **Add key**, paste the token and press **Test and save**. The card then shows your account's name.
 
-1. Press **Start**, type **environment variables**, open **Edit environment variables for your account**.
-2. Under **User variables**, click **New…**
-   - Variable name: `INSTAGRAM_ACCESS_TOKEN`
-   - Variable value: the token
-3. Click **OK**, then **restart the app**.
+No restart is needed. Setup says when the token has to be renewed. A token set as the Windows user environment variable `INSTAGRAM_ACCESS_TOKEN` also still works.
 
 Optional variables:
 
@@ -43,7 +40,7 @@ Optional variables:
 ## Publishing
 
 1. Open a project in the **Clip / Transcription Studio**.
-2. Check the clip's post text. If it has none yet, press **Post text** to have ChatGPT write it, or **Edit post** to write it yourself. Instagram allows up to 2,200 characters and 30 hashtags.
+2. Check the clip's post text. If it has none yet, press **Prepare post** to make the cover and text together, or **More**, then **Edit post text**, to write it yourself. Instagram allows up to 2,200 characters and 30 hashtags.
 3. Click **Publish** on the clip card and confirm. The app uploads the video, waits while Instagram processes it, and publishes it. This usually takes under a minute or two.
 4. When it's done, the app shows the Reel's link and saves it in the project.
 
@@ -51,8 +48,8 @@ Published Reels are public immediately. To remove one, delete it in the Instagra
 
 ## Troubleshooting
 
-- **"not set up yet"**: `INSTAGRAM_ACCESS_TOKEN` is missing. Add it, then restart the app.
-- **"rejected the access token"**: the token expired (after 60 days) or was revoked. Generate a new one in step 2 and replace the variable's value.
+- **"not connected yet"**: add the token on the **Setup** tab.
+- **"rejected the access token"**: the token expired (after 60 days) or was revoked. Generate a new one in step 2 and press **Change key** on the **Setup** tab.
 - **"missing the permission to publish"**: the token lacks `instagram_business_content_publish`, or the account is not Business/Creator.
 - **"publishing limit"**: Instagram limits how many posts an account can publish through the API per 24 hours. Try again later.
 - **"could not process the video"**: Instagram rejected the file. Re-render the clip and try again.

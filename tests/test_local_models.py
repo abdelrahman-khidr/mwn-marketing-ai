@@ -202,7 +202,14 @@ class SettingsTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     json.loads(path.read_text(encoding="utf-8")),
-                    {"random_caption_styles": False, "theme": "dark"},
+                    {
+                        "random_caption_styles": False,
+                        "theme": "dark",
+                        "connection_checks": {},
+                        "job_levels": {},
+                        "job_backups": {},
+                        "spend_limit_usd": 0.0,
+                    },
                 )
                 self.assertFalse(settings.random_caption_styles_enabled())
                 path.write_text("{broken", encoding="utf-8")

@@ -128,7 +128,7 @@ class PublishReelTests(unittest.TestCase):
 
     def test_missing_token_explains_setup(self):
         os.environ.pop("INSTAGRAM_ACCESS_TOKEN")
-        with self.assertRaisesRegex(instagram.InstagramError, "INSTAGRAM_ACCESS_TOKEN"):
+        with self.assertRaisesRegex(instagram.InstagramError, "Open Setup"):
             instagram.publish_reel(self.video, "x")
         self.assertFalse(instagram.is_configured())
 
