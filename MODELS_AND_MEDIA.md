@@ -14,14 +14,14 @@ YouTube download (yt-dlp, original quality)
   → clip analysis: ChatGPT story map (with a key), or local AI model (Ollama: Qwen3) on windows
   → boundary validation against thought units (25 s minimum, 60 s maximum, or 120 s with "Allow longer clips"; 90 s until 2.8.15)
   → FFmpeg render: speaker-centred 9:16 crop + libass captions (ASS written with pysubs2)
-  → poster frame and clip SRT; OpenAI social copy and cover title only when the user presses Prepare post, Write post text or Make cover on a clip (transcript text only; 2.9.6)
+  → poster frame and clip SRT; OpenAI social copy and cover title only when the user presses Prepare post, Write post text or Make cover only on a clip (transcript text only; 2.9.6)
 ```
 
 ## Local AI model (Ollama)
 
 The app runs its own Ollama on `127.0.0.1:11435` with models in `runtime/ollama-models`. The app never downloads a model; `Install.bat` does. The server starts when the app window opens. If it has stopped by the time clips are created, the app starts it again before clip analysis. This happens, for example, when the separately installed Ollama desktop app auto-updates and its installer closes every `ollama.exe`. Logs: `runtime/ollama.log`.
 
-The local clip analysis (without an OpenAI key, or when ChatGPT fails) uses **`qwen3.5:4b`** (since 2.8.5), with thinking switched off per request. It is the only model installed. `Install.bat` downloads it (required since 2.9.48), through a temporary Ollama server on a free port so it always lands in this folder. Run `Install.bat` again if it is missing.
+The local clip analysis (without an OpenAI key, when **Choose clips** is set to **This PC**, or when ChatGPT fails and that backup is on) uses **`qwen3.5:4b`** (since 2.8.5), with thinking switched off per request. It is the only model installed. `Install.bat` downloads it (required since 2.9.48), through a temporary Ollama server on a free port so it always lands in this folder. Run `Install.bat` again if it is missing.
 
 - Any installed Qwen3-family model of at most 8B is accepted (names starting with `qwen3`, which includes `qwen3.5`). Models are ranked by fit to free RAM/VRAM, then the newer Qwen generation, then size. If none fits, the smallest is still used and Ollama places part of it in system memory. Models of other families are ignored even if installed.
 - `qwen3:4b`, the earlier model, was deleted on 2026-11-14 from both the app's Ollama and the system Ollama (about 2.3 GB each).
@@ -81,7 +81,7 @@ These rules came from reviewing five reels where every one started or ended mid-
 
 **With ChatGPT (since 2.8.10; one request per analysis since 2.8.11, with no post copy since 2.9.6; model `gpt-6.2-sol` by default since 2.8.12, chosen under Setup since 2.9.54; tokens logged to `runtime/openai_usage.log`)** clips come from a whole-talk story map: a whole story, a complete beat, or the strongest parts of one story stitched together (2.9.0), each with its own set-up and payoff, within the same 60/120 s limit. They are ranked by seven Islamic-content gates (complete quote, translation present, faithful to the speaker, rulings in context, right person, respect, sensitive topics) and then by five criteria the code adds up (story complete 35, clear teaching 25, stands alone 20, engagement 15, clean audio 5). The cut-off stays 60. Clips scoring 60–64, or where the model was unsure about the speaker's meaning, a ruling or a sensitive topic, show "NEEDS REVIEW" on their card. The clip-length limits and the boundary rules above are unchanged. Details are in [SEMANTIC_CLIP_PIPELINE.md](SEMANTIC_CLIP_PIPELINE.md).
 
-The rest of this section describes the window-based route, used without an OpenAI key or when a ChatGPT request fails:
+The rest of this section describes the window-based route, used without an OpenAI key, with **This PC** chosen, when a ChatGPT request fails, or (with ChatGPT) for talks over 120,000 characters:
 
 - Both model passes are told what a good reel is: a stranger scrolling should understand it without the rest of the talk, ideally a story moment with its payoff or a clear lesson.
 - Introductions, plans for the talk, which books record a hadith, its grading or chain of narration, and side remarks score low. So do clips that end just before their payoff.

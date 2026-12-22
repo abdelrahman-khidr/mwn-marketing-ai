@@ -5,7 +5,7 @@
 - Windows 10/11 for the full desktop experience and bundled runtime workflow.
 - Python 3.13 for the current dependency set. The app also uses tkinter, shipped with the portable Python that setup downloads.
 - Internet for initial setup, public YouTube downloads, OpenAI requests, and publishing to Instagram.
-- An OpenAI API key for the ChatGPT features (clip analysis, post text, cover titles). Without a key, or when the clip request fails, clips are chosen by the local Qwen3 model that setup installs. An NVIDIA card is optional, but on computers that have one setup requires its libraries; CPU fallback is retained.
+- An OpenAI API key for the ChatGPT features (clip analysis, post text, cover titles). Without a key, or when the clip request fails, clips are chosen by the local Qwen3 model that setup installs (unless the user turned that backup off). An NVIDIA card is optional, but on computers that have one setup requires its libraries; CPU fallback is retained.
 
 ## Setup
 

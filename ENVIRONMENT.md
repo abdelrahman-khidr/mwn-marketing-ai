@@ -58,8 +58,9 @@ Transcription, captions and rendering run on this computer. These actions use th
 | Transcribe, or create clips for an audio-only project | The video's address, to YouTube |
 | Create clips / Find more clips, with a key (unless set to **This PC**) | The talk's transcript, once, to OpenAI. Sometimes one or two short follow-up requests to confirm who an opening "he" is. Talks over 120,000 characters are sent in parts |
 | **Prepare post**, **Write post text** | That clip's transcript, the talk title and the clip's lesson, to OpenAI |
-| **Cover** without your own text | That clip's transcript (at most 6,000 characters), to OpenAI |
+| **Prepare post** or **Make cover only**, without your own cover text | That clip's transcript (at most 6,000 characters), to OpenAI |
+| **Update** and **Repair** on the Setup tab | Nothing personal; Update downloads the YouTube downloader from PyPI, and Repair runs the installer again |
 | **Test** on the Setup tab | The key, to its own service |
 | **Publish** | The finished clip and its caption, to Instagram |
 
-Covers and post text are never requested automatically (since 2.9.6). Without a key, or if the clip request fails, clips are chosen by the local Ollama model and nothing is sent to OpenAI for that step. Video frames are never sent to OpenAI. Token use is logged to `runtime/openai_usage.log`, without any text.
+Covers and post text are never requested automatically (since 2.9.6). Without a key, or with **Choose clips** set to **This PC**, clips are chosen by the local Ollama model and nothing is sent to OpenAI for that step. If a clip request to OpenAI fails, the local model takes over, unless that backup is turned off under Setup; then the run stops with a message. Video frames are never sent to OpenAI. Token use is logged to `runtime/openai_usage.log`, without any text.

@@ -16,7 +16,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 
 ### Clips
 
-- **Choosing clips:** ChatGPT reads the whole talk once and picks complete stories or teaching moments, checked against Islamic-content rules such as complete quotes, translations and the speaker's meaning. Without an OpenAI key, or if the request fails, the local AI model `qwen3.5:4b` chooses them instead.
+- **Choosing clips:** ChatGPT reads the whole talk once and picks complete stories or teaching moments, checked against Islamic-content rules such as complete quotes, translations and the speaker's meaning. Without an OpenAI key, or if the request fails, the local AI model `qwen3.5:4b` chooses them instead. On the **Setup** tab you can pick another ChatGPT model, always use the local one, or turn this backup off.
 - **Length and number:** clips are normally 30–60 seconds, or up to 120 with **Allow longer clips**. With ChatGPT, a run keeps every clip that passes the checks, up to 15. Only clips scoring at least 60 are kept, and borderline ones are marked **NEEDS REVIEW**.
 - **Stitched clips:** ChatGPT may join the strongest parts of one story, always in the order they were spoken. These are always marked for review.
 - **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
@@ -59,7 +59,7 @@ Transcription, clips chosen by the local model, captions, the clip editor, cover
 ## Privacy
 
 - Videos, clips and covers stay on your computer unless you press **Publish**, which uploads that clip and its caption to Instagram.
-- With an OpenAI key, transcript text is sent to OpenAI for choosing clips, post text and cover titles. No pictures or video are sent.
+- With an OpenAI key, transcript text is sent to OpenAI for choosing clips (unless you set that to **This PC**), post text and cover titles. No pictures or video are sent.
 - AI-written text and clip choices are suggestions. Check them before you publish, especially religious wording.
 
 ## Where your data is
