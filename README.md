@@ -12,17 +12,17 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 - Keeps every caption in the language actually spoken. With Auto-detect, the language is checked again every 30 seconds, and Arabic that comes out in Latin letters or as invented English is transcribed again in Arabic.
 - Saves clean, timestamped and SRT transcripts.
 - Corrects common mishearings of hadith terms ("synod" → "sanad"). Add your own as `wrong => right` lines in `runtime/glossary.txt`.
-- Saves every transcription as a project, with or without clips.
+- Saves every transcription as a project, with or without clips. The **Projects** page lists them with a picture of the first clip; click one to open it.
 
 ### Clips
 
 - **Choosing clips:** ChatGPT reads the whole talk once and picks complete stories or teaching moments, checked against Islamic-content rules such as complete quotes, translations and the speaker's meaning. Without an OpenAI key, or if the request fails, the local AI model `qwen3.5:4b` chooses them instead. On the **Setup** tab you can pick another ChatGPT model, always use the local one, or turn this backup off.
-- **Length and number:** clips are normally 30–60 seconds, or up to 120 with **Allow longer clips**. With ChatGPT, a run keeps every clip that passes the checks, up to 15. Only clips scoring at least 60 are kept, and borderline ones are marked **NEEDS REVIEW**.
+- **Length and number:** clips are normally 30–60 seconds, or up to 120 with **Allow longer clips**. With ChatGPT, a run keeps every clip that passes the checks, up to 15. Only clips scoring at least 60 are kept, and borderline ones are marked **Needs review**, with the reason on the clip's card.
 - **Stitched clips:** ChatGPT may join the strongest parts of one story, always in the order they were spoken. These are always marked for review.
 - **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
 - **Caption styles:** clean, professional styles in 111 tested colour combinations, or one classic white style.
 - **Find more clips** looks for moments that aren't clipped yet and adds them. It never deletes the clips you have.
-- **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct the captions, search them, or transcribe the clip again.
+- **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct or search the captions, and set the volumes. The changes are made when you save.
 - **Nasheeds:** a quiet nasheed can play under the speaker. You fill the library yourself, from **Setup → Nasheeds** or in the editor (**Edit → Sound → Add nasheeds**, sound files or a ZIP). The app sorts each one as Cheerful, Motivating, Calm or Reflective and picks a random one that suits what is said in the clip. This runs on your PC without AI, and you can pick another. Change a nasheed's tone under **Setup → Nasheeds**. New clips get one while **Add a nasheed** is ticked, on the Create page or under **Setup → Nasheeds**, where you also set its default volume.
 - **Nasheed library (Setup → Nasheeds):** Listen to each nasheed, change its tone, add files or delete one.
 - **Volumes:** the speaker and the nasheed each have their own. The nasheed starts well below the speaker and rises a little in pauses. It also plays under Arabic, including Qur'an recitation, so turn it off for clips where it doesn't belong.
@@ -45,10 +45,10 @@ You need Windows 10 or 11, an internet connection and about 20 GB of free space.
    2. Ollama, which runs the local AI model
    3. The app's Python packages and Deno
    4. NVIDIA graphics libraries, on computers with an NVIDIA card
-   5. The Whisper model (1.5 GB)
+   5. The Whisper model (about 1.6 GB)
    6. The local AI model `qwen3.5:4b` (about 3 GB)
    7. A final check that everything works
-3. The app opens when setup finishes. After that, start it with `MWN.vbs`.
+3. The app opens when setup finishes. After that, start it with `MWN.vbs`. The moon and sun at the top right switch between the dark and light theme.
 4. Open the **Setup** tab to manage your nasheeds, connect ChatGPT (OpenAI charges for use) and the other optional services, choose which AI does each job, see this month's estimated cost, and check that everything on the PC works. See [ENVIRONMENT.md](ENVIRONMENT.md).
 
 Every step is required. If one fails, setup stops with a message; run `Install.bat` again and it skips the parts that are already done.

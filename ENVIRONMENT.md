@@ -46,16 +46,16 @@ This month's cost per job, estimated at list prices (read 2026-12-22) from the a
 - `TORCH_HOME`, `XDG_CACHE_HOME`, `PIP_CACHE_DIR`, `CUDA_CACHE_PATH`
 - `OLLAMA_MODELS`, `OLLAMA_HOST`, `MWN_OLLAMA_BASE`
 
-Do not set these manually unless diagnosing an installation. User transcripts and projects are stored separately under `outputs/` and `projects/`.
+Do not set these manually unless diagnosing an installation. User transcripts and projects are stored separately under `outputs/` and `projects/`, and nasheeds under `nasheeds/`.
 
 ## Network and local processing
 
-Transcription, captions and rendering run on this computer. These actions use the internet:
+Transcription, captions, rendering and everything about nasheeds run on this computer. These actions use the internet:
 
 | Action | What is sent, and where |
 |---|---|
 | Setup | Nothing personal; downloads from python.org, GitHub (Ollama), PyPI, Hugging Face (Whisper) and Ollama's model library |
-| Transcribe, or create clips for an audio-only project | The video's address, to YouTube |
+| Transcribe, or create clips for an audio-only project | The video's address, to YouTube. If the speech model is missing, it is downloaded from Hugging Face first |
 | Create clips / Find more clips, with a key (unless set to **This PC**) | The talk's transcript, once, to OpenAI. Sometimes one or two short follow-up requests to confirm who an opening "he" is. Talks over 120,000 characters are sent in parts |
 | **Prepare post**, **Write post text** | That clip's transcript, the talk title and the clip's lesson, to OpenAI |
 | **Prepare post** or **Make cover only**, without your own cover text | That clip's transcript (at most 6,000 characters), to OpenAI |
