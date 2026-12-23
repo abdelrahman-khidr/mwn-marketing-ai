@@ -613,7 +613,7 @@ def _run_window(restore=None):
             # progress card
             c2, i2 = card(content)
             c2.pack(fill="x", pady=(0, px(12)))
-            self.steps = ui.Steps(i2)
+            self.steps = ui.Steps(i2, clips=self.make_clips.get())
             self.steps.pack(fill="x")
             srow = tk.Frame(i2, bg=SURF)
             srow.pack(fill="x", pady=(px(12), px(10)))
@@ -1068,6 +1068,14 @@ def _run_window(restore=None):
             state = "normal" if self.make_clips.get() else "disabled"
             for check in (self.longer_check, self.random_styles_check, self.nasheed_check):
                 check.configure(state=state, cursor="hand2" if state == "normal" else "arrow")
+            self._show_steps_for_options()
+
+        def _show_steps_for_options(self):
+            """The steps follow "Create Instagram clips", but never during a run."""
+            steps = getattr(self, "steps", None)
+            clips = bool(self.make_clips.get())
+            if steps is not None and not getattr(self, "app_busy", False) and steps.clips != clips:
+                steps.begin(clips)
 
         def _show_clips(self, result, select=True):
             self.clip_job_view = None
@@ -2724,6 +2732,12 @@ def _run_window(restore=None):
             self.cancelled = False
             self.finished = False
             self.clip_job_project = str(project_dir)
+            # The talk is already transcribed; only the clips are left.
+            self.steps.begin(clips=True)
+            self.steps.set(self.steps.CLIPS)
+            self.bar.set(0, instant=True)
+            self.pct.config(text="")
+            self.status.set("Starting clip creation...")
             self._set_busy(True)
             self._show_clip_job_progress(project_dir, manifest, redo)
             job = {"project_dir": str(project_dir), "allow_longer": longer, "redo": bool(redo)}
@@ -2808,6 +2822,7 @@ def _run_window(restore=None):
             still_progress = bool(self.clip_job_view and self.clip_job_view["frame"].winfo_exists())
             self.clip_job_project = None
             self.clip_job_view = None
+            self.steps.set(0)
             self.bar.set(0, instant=True)
             self.pct.config(text="")
             self._set_busy(False)
@@ -3755,7 +3770,8 @@ def _run_window(restore=None):
             self.meta.config(text="")
             self.bar.set(0, instant=True)
             self.pct.config(text="")
-            self.steps.set(0)
+            self.steps.begin(self.make_clips.get())
+            self.status.set("Starting...")
             self._set_busy(True)
             lang = LANGUAGES[self.lang.get()]
             task = TASKS[self.task.get()]
@@ -3875,6 +3891,10 @@ def _run_window(restore=None):
                         else:
                             done = "No clips were created. See the studio for details."
                         self._finish_clip_job(done)
+                        nothing = not count and (val.get("errors") or not kept)
+                        self.steps.set(
+                            self.steps.DONE, missed=self.steps.CLIPS if nothing else None
+                        )
                     elif kind == "clip_job_error":
                         self._finish_clip_job("Clip creation failed.")
                         self._alert(val.get("message") or "Clip creation failed.", "error")
@@ -3928,8 +3948,16 @@ def _run_window(restore=None):
                         self.meta.config(text=f"{t}  \u00b7  {words:,} words")
                         self.bar.set(100)
                         self.pct.config(text="100%")
-                        self.steps.set(4)
-                        self.status.set(f"Done. Saved to: {val['folder']}")
+                        no_clips = val.get("has_clips") and not val.get("new_clips")
+                        self.steps.set(
+                            self.steps.DONE, missed=self.steps.CLIPS if no_clips else None
+                        )
+                        self.status.set(
+                            f"The transcript is saved, but no clips were made. Open {STUDIO_NAME} "
+                            "to see why."
+                            if no_clips
+                            else f"Done. Saved to: {val['folder']}"
+                        )
                         self.last_txt = val["txt"]
                         for button in (
                             self.open_folder_btn,

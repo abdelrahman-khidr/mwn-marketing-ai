@@ -414,17 +414,34 @@ def build(theme_name, t, px):
                 self._bar(max(height, int(width * self.cur / 100)), ACCENT)
 
     class Steps(tk.Canvas):
-        NAMES = ("Fetch audio", "Transcribe", "Save files")
+        """What a run is doing. A step gets its tick only when it is finished, and
+        the last one only when the whole run is (2.9.76)."""
 
-        def __init__(self, parent, parent_bg=SURF):
+        NAMES = {1: "Fetch audio", 2: "Transcribe", 3: "Make clips", 4: "Save files"}
+        CLIPS, DONE = 3, 5
+
+        def __init__(self, parent, clips=True, parent_bg=SURF):
             super().__init__(parent, height=px(30), bg=parent_bg, highlightthickness=0, bd=0)
-            self.phase = 0
+            self.phase, self.missed = 0, None
+            self.clips = bool(clips)
             self.f = tkfont.Font(family=SANS, size=10)
             self.on = tkfont.Font(family=SEMI, size=10)
             self.bind("<Configure>", lambda _event: self._draw())
 
-        def set(self, phase):
-            self.phase = phase
+        def begin(self, clips):
+            """Show the steps of a run with or without clips, none of them done."""
+            self.clips = bool(clips)
+            self.set(0)
+
+        def state(self, step):
+            if step == self.missed:
+                return "missed"
+            return "done" if self.phase > step else "active" if self.phase == step else ""
+
+        def set(self, phase, missed=None):
+            """``phase`` is the step being done, 0 for none, DONE when all are.
+            ``missed`` is a step that ended without a result."""
+            self.phase, self.missed = phase, missed
             self._draw()
 
         def _draw(self):
@@ -435,13 +452,17 @@ def build(theme_name, t, px):
                 return
             size, gap, line = px(24), px(10), px(2)
             # The lines between the steps share the width the words leave.
-            words = [self.on.measure(name) for name in self.NAMES]
+            steps = [step for step in self.NAMES if self.clips or step != self.CLIPS]
+            words = [self.on.measure(self.NAMES[step]) for step in steps]
             used = sum(words) + len(words) * (size + gap) + (len(words) - 1) * px(28)
             between = max(px(8), (width - used) / (len(words) - 1))
             x = 0
-            for number, name in enumerate(self.NAMES, 1):
-                done, active = self.phase > number, self.phase == number
-                if done or active:
+            for number, step in enumerate(steps, 1):
+                name, state = self.NAMES[step], self.state(step)
+                done, active, missed = state == "done", state == "active", state == "missed"
+                if missed:
+                    circle = shapes.dot(size, t["notice_bg"])
+                elif done or active:
                     circle = shapes.dot(size, t["ok"] if done else ACCENT)
                 else:
                     circle = shapes.box(size, size, size / 2, SURF2, BORDER)
@@ -453,15 +474,15 @@ def build(theme_name, t, px):
                     self.create_image(x, middle, image=mark, anchor="w")
                 else:
                     self.create_text(
-                        x + size / 2, middle, text=str(number), font=(SEMI, 9),
-                        fill=t["on_accent"] if active else MUTED,
+                        x + size / 2, middle, text="!" if missed else str(number), font=(SEMI, 9),
+                        fill=t["on_accent"] if active else t["notice_fg"] if missed else MUTED,
                     )  # fmt: skip
                 self.create_text(
                     x + size + gap, middle, text=name, anchor="w",
-                    font=self.on if active else self.f, fill=FG if done or active else MUTED,
+                    font=self.on if active else self.f, fill=FG if state else MUTED,
                 )  # fmt: skip
                 x += size + gap + words[number - 1] + px(14)
-                if number < len(self.NAMES):
+                if number < len(steps):
                     self.create_line(
                         x, middle, x + between, middle, width=line,
                         fill=t["ok"] if done else t["line"],

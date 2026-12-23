@@ -7,7 +7,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from mwn_app import transcription
 from mwn_app.utilities import clip_transcript_text, project_transcript_files
@@ -134,6 +135,64 @@ class RunProjectClipsTests(ProjectTestCase):
         self.assertNotIn("last_clip_error", saved)
         self.assertEqual(saved["title"], "Talk")
         self.assertEqual(len(data["clips"]), 1)
+
+
+class RunStepsTests(ProjectTestCase):
+    """The steps on the Create page: "Save files" is last, after the clips (2.9.76)."""
+
+    def run_job(self, make_clips, create=None):
+        temp = self.root / "temp"
+        temp.mkdir()
+
+        def download(*args, **kwargs):
+            # Made here: a run first clears what earlier ones left in this folder.
+            media = temp / "download.mkv"
+            media.write_bytes(b"media")
+            return media, "Talk", "abc123", 2.0
+
+        segments = [{"start": 0.0, "end": 2.0, "text": "Hello world."}]
+        info = SimpleNamespace(language="en", language_probability=0.9)
+        engine = MagicMock()
+        engine.configs.return_value = [{"label": "CPU", "device": "cpu", "beam": 1}]
+        with (
+            patch.multiple(
+                transcription,
+                TEMP_DIR=temp,
+                OUT_DIR=self.outputs,
+                LAST_CFG=self.root / "last_cfg.txt",
+                GPU_PROBE_MARKER=self.root / "probe",
+                model_ready=lambda: True,
+                download_audio=download,
+                extract_speech_wav=MagicMock(side_effect=RuntimeError("no sound")),
+                Engine=lambda: engine,
+                transcribe_job=lambda *args: (segments, info),
+            ),
+            patch("mwn_app.clip_engine.release_local_model"),
+            patch("mwn_app.clip_engine.create_instagram_clips", side_effect=create),
+        ):
+            transcription.run_job("https://youtu.be/abc123", None, "transcribe", make_clips)
+        self.assertNotIn("error", self.kinds(), self.events)
+        return [value for kind, value in self.events if kind == "phase"]
+
+    def test_files_are_saved_last_when_clips_are_made(self):
+        def create(source, srt, folder, *args, **kwargs):
+            # While the clips are being made, that is the step on screen.
+            phases = [value for kind, value in self.events if kind == "phase"]
+            self.assertEqual(phases, [1, 2, 3])
+            return {"clips": [{"path": str(Path(folder) / "Reel 01.mp4")}], "errors": []}
+
+        self.assertEqual(self.run_job(True, create), [1, 2, 3, 4])
+        self.assertEqual(self.kinds()[-1], "done")
+        self.assertEqual(self.events[-1][1]["new_clips"], 1)
+
+    def test_a_run_without_clips_has_no_clip_step(self):
+        self.assertEqual(self.run_job(False), [1, 2, 4])
+        self.assertFalse(self.events[-1][1]["has_clips"])
+
+    def test_failed_clips_are_reported_with_the_saved_transcript(self):
+        self.assertEqual(self.run_job(True, RuntimeError("no model")), [1, 2, 3, 4])
+        done = self.events[-1][1]
+        self.assertEqual((done["has_clips"], done["new_clips"]), (True, 0))
 
 
 class RunClipJobTests(ProjectTestCase):

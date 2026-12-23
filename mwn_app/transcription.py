@@ -852,6 +852,7 @@ def run_project_clips(project_root, allow_longer, job_started, stage_seconds):
         if isinstance(item, dict) and item.get("path") and Path(item["path"]).is_file()
     ]
 
+    emit("phase", 3)
     emit("bar", 0)
     emit("status", "Finding the best moments... 0%")
     clip_started = time.monotonic()
@@ -1221,8 +1222,10 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
         engine.release()
         trim_memory()
 
-        # 5) save
-        emit("phase", 3)
+        # 5) save. With clips, "Save files" comes last: their files are the end
+        # of the run, not the transcript's (2.9.76).
+        if not make_clips:
+            emit("phase", 4)
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         base = f"{safe_name(title)} [{vid}]"
         header = (
@@ -1274,8 +1277,11 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
         audio_path = None
         emit("project_saved", str(project_root))
 
+        new_clips = 0
         if make_clips:
-            run_project_clips(project_root, allow_longer, job_started, stage_seconds)
+            clip_data = run_project_clips(project_root, allow_longer, job_started, stage_seconds)
+            new_clips = int(clip_data.get("new_clips", len(clip_data.get("clips", []))))
+            emit("phase", 4)
 
         emit(
             "done",
@@ -1285,6 +1291,7 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
                 "folder": str(OUT_DIR),
                 "title": title,
                 "has_clips": bool(make_clips),
+                "new_clips": new_clips,
                 "project_dir": str(project_root),
             },
         )
