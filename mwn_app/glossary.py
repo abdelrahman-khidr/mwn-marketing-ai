@@ -48,9 +48,8 @@ TEMPLATE = """# MWN Marketing AI: transcription corrections
 #   ibn tamiya => Ibn Taymiyyah
 #
 # Matching ignores capital letters and only replaces whole words. Corrections
-# are applied after each transcription to the transcript files and captions,
-# and to clips re-transcribed in the caption editor. Built-in corrections for
-# common hadith terms are already included.
+# are applied after each transcription to the transcript files and captions.
+# Built-in corrections for common hadith terms are already included.
 """
 
 

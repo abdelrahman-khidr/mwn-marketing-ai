@@ -1,6 +1,7 @@
 # User data and downloaded runtimes
 runtime/
 projects/
+nasheeds/
 outputs/
 *.log
 *.trim-working.*

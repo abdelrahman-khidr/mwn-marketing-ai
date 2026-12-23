@@ -191,20 +191,8 @@ class SpendingSection:
         tk.Label(
             line, text="Warn me when a month reaches  $", bg=k.SURF, fg=k.FG, font=(k.SANS, 10)
         ).pack(side="left")
-        frame = tk.Frame(line, bg=k.SURF2, highlightbackground=k.BORDER, highlightthickness=1)
+        frame, self.entry = k.ui.field(line, pad=5, width=8)
         frame.pack(side="left")
-        self.entry = tk.Entry(
-            frame,
-            bg=k.SURF2,
-            fg=k.FG,
-            insertbackground=k.FG,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            font=(k.SANS, 10),
-            width=8,
-        )
-        self.entry.pack(padx=k.px(8), pady=k.px(5))
         self.entry.bind("<Return>", self.save)
         k.Btn(line, "Save", self.save, "secondary", padx=14, height=32, parent_bg=k.SURF).pack(
             side="left", padx=(k.px(8), 0)

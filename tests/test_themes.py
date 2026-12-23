@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from mwn_app import settings, themes
+from mwn_app import controls, settings, shapes, themes
 from mwn_app.caption_styles import contrast_ratio
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,9 +23,6 @@ class ThemeTests(unittest.TestCase):
             (name, text, background)
             for name in ("light", "dark")
             for text, background in self.TEXT_PAIRS
-            # White on the dark theme's teal buttons is 2.8:1, as it always
-            # was: the accent was kept when the surfaces turned grey.
-            if not (name == "dark" and text == "on_accent")
         ):
             colors = themes.THEMES[name]
             with self.subTest(theme=name, text=text, background=background):
@@ -82,29 +79,64 @@ class ThemeTests(unittest.TestCase):
                 self.assertEqual(settings.current_theme(), "dark")
 
     def test_interface_code_has_no_hard_coded_colors(self):
-        # Only the shared pastel action-badge colors may appear as literals.
-        shared = {
-            "#70D4E5",
-            "#C4B5FD",
-            "#67E8F9",
-            "#6EE7B7",
-            "#FCD38A",
-            "#93C5FD",
-            "#A5B4FC",
-            "#FB7185",
-            "#5EEAD4",
-            "#F9A8D4",
-            "#BAE6FD",
-        }
-        for name in ("mwn_app/ui.py", "mwn_app/media_preview.py"):
-            source = (ROOT / name).read_text(encoding="utf-8")
-            found = {c.upper() for c in re.findall(r"#[0-9A-Fa-f]{6}\b", source)} - shared
+        for name in (
+            "ui", "controls", "shapes", "setup_page", "setup_jobs", "setup_nasheeds",
+            "media_preview",
+        ):  # fmt: skip
+            source = (ROOT / "mwn_app" / f"{name}.py").read_text(encoding="utf-8")
             with self.subTest(file=name):
-                self.assertEqual(found, set())
+                self.assertEqual(re.findall(r"#[0-9A-Fa-f]{6}\b", source), [])
 
     def test_preview_window_stylesheet_follows_theme(self):
         self.assertIn(themes.THEMES["light"]["bg"], themes.qt_stylesheet("light"))
         self.assertIn(themes.THEMES["dark"]["bg"], themes.qt_stylesheet("dark"))
+
+
+class OneLineTests(unittest.TestCase):
+    """Clip cards keep their size because long text is cut to one line (2.9.72)."""
+
+    def test_text_that_fits_is_left_alone(self):
+        self.assertEqual(controls.shorten("Nasheed", len, 7), "Nasheed")
+
+    def test_long_text_is_cut_to_the_width(self):
+        self.assertEqual(controls.shorten("Check before posting", len, 9), "Check be…")
+        self.assertEqual(controls.shorten("Check before", len, 7), "Check…")
+
+    def test_no_room_shows_nothing(self):
+        self.assertEqual(controls.shorten("Nasheed", len, 0), "")
+
+
+class ShapeTests(unittest.TestCase):
+    """The drawn shapes of the main window (2.9.70); no window is opened."""
+
+    COLOR, LINE = themes.THEMES["dark"]["accent"], themes.THEMES["dark"]["border"]
+
+    def test_a_box_has_clean_round_corners(self):
+        made = shapes.box_image((60, 40), 12, self.COLOR)
+        alpha = made.getchannel("A")
+        self.assertEqual((made.size, alpha.getpixel((0, 0))), ((60, 40), 0))
+        self.assertEqual(made.getpixel((30, 20)), (*bytes.fromhex(self.COLOR[1:]), 255))
+        # A smooth edge has in-between steps, a jagged one only 0 and 255.
+        self.assertGreater(len(set(alpha.tobytes())), 6)
+
+    def test_an_outline_alone_leaves_the_middle_clear(self):
+        made = shapes.box_image((60, 40), 12, "", self.LINE)
+        self.assertEqual(made.getpixel((30, 20))[3], 0)
+        self.assertEqual(made.getpixel((30, 0)), (*bytes.fromhex(self.LINE[1:]), 255))
+
+    def test_the_moon_and_the_sun_are_outlines(self):
+        for name in ("moon", "sun"):
+            with self.subTest(name=name):
+                made = shapes.sky_image(name, 96, self.COLOR)
+                alpha = made.getchannel("A")
+                middle = alpha.getpixel((28, 60) if name == "moon" else (48, 48))
+                self.assertEqual((made.size, middle, alpha.getpixel((0, 0))), ((96, 96), 0, 0))
+                self.assertGreater(max(alpha.tobytes()), 200)
+
+    def test_very_small_boxes_do_not_fail(self):
+        for size in ((1, 1), (3, 2), (4, 40)):
+            with self.subTest(size=size):
+                self.assertEqual(shapes.box_image(size, 12, self.COLOR, self.LINE).size, size)
 
 
 if __name__ == "__main__":

@@ -126,20 +126,28 @@ def plan_clip_edit(
     trim_start: float,
     trim_end: float,
     new_style: bool = False,
+    sound_changed: bool = False,
+    cut: bool = False,
 ) -> dict[str, Any]:
     """What saving the editor must do.
 
-    Returns ``{"action": "none" | "trim" | "render", "trimmed": bool,
-    "captions_changed": bool, "new_style": bool}``. Edited captions need a
-    re-render from the source, which also applies any trim in the same pass.
+    Returns ``{"action": "none" | "sound" | "trim" | "render", "trimmed": bool,
+    "captions_changed": bool, "new_style": bool, "sound_changed": bool}``.
+    ``cut`` says that parts inside the clip were cut out; that is saved like a
+    trim. Changing only the sound never renders the clip again, also when
+    ``new_style`` is on: a volume change must not change the look (2.9.57).
+    Edited captions need a re-render from the source, which also applies any
+    trim in the same pass.
     A trim alone is the fast trim of the rendered clip (same look), unless
     ``new_style`` asks for a new caption look, which needs a re-render (2.9.15).
     With nothing edited, ``new_style`` alone re-renders the clip in a new look
     (2.9.16); without it there is nothing to save.
     """
-    trimmed = trim_start > TRIM_TOLERANCE or trim_end < duration - TRIM_TOLERANCE
+    trimmed = cut or trim_start > TRIM_TOLERANCE or trim_end < duration - TRIM_TOLERANCE
     captions_changed = edited_srt.strip() != original_srt.strip()
-    if captions_changed or new_style:
+    if sound_changed and not captions_changed and not trimmed:
+        action = "sound"
+    elif captions_changed or new_style:
         action = "render"
     elif trimmed:
         action = "trim"
@@ -150,6 +158,7 @@ def plan_clip_edit(
         "trimmed": trimmed,
         "captions_changed": captions_changed,
         "new_style": bool(new_style),
+        "sound_changed": bool(sound_changed),
     }
 
 

@@ -78,7 +78,13 @@ class PlanClipEditTests(unittest.TestCase):
         plan = srt_edit.plan_clip_edit(SRT, SRT, 7.25, 1.0, 7.25)
         self.assertEqual(
             plan,
-            {"action": "trim", "trimmed": True, "captions_changed": False, "new_style": False},
+            {
+                "action": "trim",
+                "trimmed": True,
+                "captions_changed": False,
+                "new_style": False,
+                "sound_changed": False,
+            },
         )
 
     def test_new_style_checkbox(self):

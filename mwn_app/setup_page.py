@@ -1,9 +1,9 @@
-"""The Setup tab: connected services, what runs what, spending, health check (2.9.53).
+"""The Setup tab: connected services, nasheeds, what runs what, spending, health (2.9.53).
 
 Kept out of ``ui.py`` on purpose. ``ui.py`` passes its widgets and colours in
 ``kit`` and a few actions in ``actions``; everything about keys, tests and
 checks lives in ``keys.py``, ``connections.py`` and ``health.py``. The job choices
-and the spending view are in ``setup_jobs.py``.
+and the spending view are in ``setup_jobs.py``, the nasheeds in ``setup_nasheeds.py``.
 """
 
 from __future__ import annotations
@@ -16,13 +16,15 @@ from types import SimpleNamespace
 from . import connections, health, keys
 from .config import APP_NAME, PROJECT_DIR
 from .setup_jobs import JobsSection, SpendingSection
+from .setup_nasheeds import NasheedsSection
 
 TWO_COLUMNS_FROM = 900  # logical px
 
 
 class SetupPage:
     """``actions``: busy() -> bool, update(done), repair(), call(fn) (runs fn on
-    the window's thread)."""
+    the window's thread), auto_nasheed (the Create page's switch) and
+    save_auto_nasheed()."""
 
     def __init__(self, window, page, kit: SimpleNamespace, actions: SimpleNamespace):
         self.window, self.page, self.kit, self.actions = window, page, kit, actions
@@ -39,15 +41,23 @@ class SetupPage:
         k, tk = self.kit, self.kit.tk
         head, _ = k.section_header(
             self.page,
-            "MWN  /  SETUP",
             "Setup",
-            "Connect services, choose what does each job, and see what it costs.",
+            "Connect services, manage nasheeds, choose what does each job, and see what it costs.",
         )
         self.overall = k.Chip(head)
         self.overall.pack(side="right")
 
-        shell = tk.Frame(self.page, bg=k.BG)
-        shell.pack(fill="both", expand=True, padx=k.px(26), pady=(k.px(6), k.px(18)))
+        nav = tk.Frame(self.page, bg=k.BG)
+        nav.pack(fill="x", padx=k.px(26), pady=(k.px(2), 0))
+        self.tab = ""
+        names = (("general", "General"), ("nasheeds", "Nasheeds"))
+        row, buttons = k.ui.segments(nav, names, "general", self.open_tab, height=30)
+        row.pack(side="left")
+        self.tabs = {
+            name: SimpleNamespace(button=buttons[name], page=tk.Frame(self.page, bg=k.BG))
+            for name, _label in names
+        }
+        shell = self.tabs["general"].page
         self.canvas = tk.Canvas(shell, bg=k.BG, highlightthickness=0)
         bar = k.ttk.Scrollbar(
             shell, orient="vertical", command=self.canvas.yview, style="Dark.Vertical.TScrollbar"
@@ -81,7 +91,26 @@ class SetupPage:
         self._draw_health()
         self._bind_wheel(self.area)
         self.canvas.bind("<MouseWheel>", self._wheel)
+        self.nasheeds = NasheedsSection(self, self.tabs["nasheeds"].page)
+        self.open_tab("general")
         self.refresh()
+
+    def open_tab(self, name):
+        """Show "general" or "nasheeds"."""
+        if name == self.tab:
+            return
+        self.tab = name
+        self.nasheeds.stop()
+        for key, tab in self.tabs.items():
+            tab.button.style = "seg_on" if key == name else "seg"
+            tab.button._draw()
+            if key == name:
+                tab.page.pack(
+                    fill="both", expand=True, padx=self.kit.px(26),
+                    pady=(self.kit.px(6), self.kit.px(14)),
+                )  # fmt: skip
+            else:
+                tab.page.pack_forget()
 
     def _heading(self, title, text):
         k, tk = self.kit, self.kit.tk
@@ -325,24 +354,11 @@ class SetupPage:
 
         entries = {}
         for field in item.fields:
-            label(field.label, k.ACCENT_H, (k.SEMI, 9), (k.px(6), k.px(3)))
+            label(field.label, k.FG, (k.SEMI, 9), (k.px(6), k.px(3)))
             row = tk.Frame(box, bg=k.SURF)
             row.pack(fill="x")
-            frame = tk.Frame(row, bg=k.SURF2, highlightbackground=k.BORDER, highlightthickness=1)
+            frame, entry = k.ui.field(row, show="•", width=44)
             frame.pack(side="left", fill="x", expand=True)
-            entry = tk.Entry(
-                frame,
-                bg=k.SURF2,
-                fg=k.FG,
-                insertbackground=k.FG,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                font=(k.SANS, 10),
-                show="•",
-                width=44,
-            )
-            entry.pack(fill="x", padx=k.px(10), pady=k.px(8))
             entries[field.name] = entry
 
             def paste(target=entry):
@@ -353,27 +369,18 @@ class SetupPage:
                 target.delete(0, "end")
                 target.insert(0, text)
 
-            k.Btn(row, "Paste", paste, "secondary", padx=14, height=36, parent_bg=k.SURF).pack(
+            k.Btn(row, "Paste", paste, "secondary", padx=14, height=38, parent_bg=k.SURF).pack(
                 side="left", padx=(k.px(8), 0)
             )
         shown = tk.BooleanVar(d, value=False)
-        tk.Checkbutton(
+        k.ui.check(
             box,
-            text="Show what I pasted",
-            variable=shown,
-            command=lambda: [
+            "Show what I pasted",
+            shown,
+            lambda: [
                 entry.configure(show="" if shown.get() else "•") for entry in entries.values()
             ],
-            bg=k.SURF,
-            fg=k.MUTED,
-            activebackground=k.SURF,
-            activeforeground=k.FG,
-            selectcolor=k.SURF2,
-            font=(k.SANS, 9),
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-        ).pack(anchor="w", pady=(k.px(6), 0))
+        ).pack(anchor="w", pady=(k.px(8), 0))
         message = label("", k.MUTED, (k.SANS, 9), (k.px(8), 0))
         buttons = tk.Frame(box, bg=k.SURF)
         buttons.pack(fill="x", pady=(k.px(14), 0))
@@ -429,6 +436,7 @@ class SetupPage:
         keys.refresh()
         self.refresh()
         self.spending.refresh()
+        self.nasheeds.refresh()
         if self.checks is None:
             self.check()
 
@@ -465,8 +473,9 @@ class SetupPage:
             row = tk.Frame(self.health_box, bg=k.SURF)
             row.pack(fill="x", pady=k.px(7))
             size = k.px(10)
-            dot = tk.Canvas(row, width=size, height=size, bg=k.SURF, highlightthickness=0)
-            dot.create_oval(0, 0, size - 1, size - 1, fill=colors[check.state], outline="")
+            dot = tk.Label(row, bg=k.SURF, bd=0)
+            dot.image = k.ui.shapes.dot(size, colors[check.state])
+            dot.configure(image=dot.image)
             dot.pack(side="left", padx=(0, k.px(12)))
             tk.Label(
                 row,

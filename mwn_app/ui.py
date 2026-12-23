@@ -15,7 +15,8 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import jobs, spending
+from . import controls, jobs, spending
+from .audio_mix import recognised_title
 from .chatgpt import ChatGPTError
 from .config import (
     APP_DIR,
@@ -29,6 +30,7 @@ from .config import (
     YT_RE,
 )
 from .settings import (
+    auto_nasheed_enabled,
     current_theme,
     random_caption_styles_enabled,
     save_settings,
@@ -41,7 +43,6 @@ from .transcription import (
     ensure_local_ollama,
     model_ready,
     project_source_kind,
-    transcribe_clip_window,
 )
 from .utilities import (
     DELETED_MARKER,
@@ -68,7 +69,7 @@ from .utilities import (
 # or "Edit post text" away). Was 220 while the card also showed the clip title.
 CARD_POST_CAPTION_CHARS = 700
 # Fixed height of the Community Post panel on every clip card (logical px).
-CARD_POST_PANEL_HEIGHT = 300
+CARD_POST_PANEL_HEIGHT = 270
 
 
 # Shown on a clip card before any post text exists (2.9.6): post text is
@@ -90,7 +91,6 @@ def cover_export_path(clip_path):
 
 
 STUDIO_NAME = "Clip / Transcription Studio"
-STUDIO_BREADCRUMB = "MWN  /  CLIP & TRANSCRIPTION STUDIO"
 
 
 def _log_crash(context):
@@ -128,7 +128,7 @@ def run_gui():
 def _run_window(restore=None):
     import tkinter as tk
     import tkinter.font as tkfont
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, ttk
 
     # ---------------- palette ----------------
     # Brand palette sampled from logo.png: deep blue and teal, with light
@@ -138,10 +138,10 @@ def _run_window(restore=None):
     THEME = current_theme()
     T = palette(THEME)
     BG, SURF, SURF2, BORDER = T["bg"], T["surf"], T["surf2"], T["border"]
-    ACCENT, ACCENT_H, ACCENT_P = T["accent"], T["accent_h"], T["accent_p"]
+    ACCENT, ACCENT_H = T["accent"], T["accent_h"]
     FG, MUTED, DIM = T["fg"], T["muted"], T["dim"]
     OK, WARN, ERR = T["ok"], T["warn"], T["err"]
-    SANS, SEMI = "Segoe UI", "Segoe UI Semibold"
+    SANS, SEMI = controls.SANS, controls.SEMI
 
     # crisp text on high-DPI screens + own taskbar identity
     try:
@@ -160,312 +160,10 @@ def _run_window(restore=None):
     def px(n):
         return int(round(n * UI["s"]))
 
-    action_icon_cache = {}
-
-    def action_icon_image(name):
-        size = px(18)
-        key = (name, size)
-        if key not in action_icon_cache:
-            from PIL import Image, ImageTk
-
-            icon_path = Path(__file__).resolve().parent / "assets" / "icons" / f"{name}.png"
-            with Image.open(icon_path) as opened:
-                icon = opened.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
-            action_icon_cache[key] = ImageTk.PhotoImage(icon)
-        return action_icon_cache[key]
-
-    def rrect(c, x1, y1, x2, y2, r, **kw):
-        r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
-        pts = [
-            x1 + r,
-            y1,
-            x2 - r,
-            y1,
-            x2,
-            y1,
-            x2,
-            y1 + r,
-            x2,
-            y2 - r,
-            x2,
-            y2,
-            x2 - r,
-            y2,
-            x1 + r,
-            y2,
-            x1,
-            y2,
-            x1,
-            y2 - r,
-            x1,
-            y1 + r,
-            x1,
-            y1,
-        ]
-        return c.create_polygon(pts, smooth=True, **kw)
-
-    def dark_titlebar(win, color=BG):
-        try:
-            import ctypes
-
-            win.update_idletasks()
-            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-            dark = ctypes.c_int(1 if THEME == "dark" else 0)
-            for attr in (20, 19):  # immersive dark mode on/off
-                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(dark), 4)
-            r, g, b = int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
-            cap = ctypes.c_int((b << 16) | (g << 8) | r)  # Windows 11 caption colour
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap), 4)
-        except Exception:
-            pass
-
-    # ---------------- custom widgets ----------------
-    class Btn(tk.Canvas):
-        def __init__(
-            self,
-            parent,
-            text,
-            command,
-            style="primary",
-            padx=20,
-            height=40,
-            parent_bg=SURF,
-            enabled=True,
-        ):
-            f = tkfont.Font(family=SEMI, size=10)
-            w, h = f.measure(text) + px(padx) * 2, px(height)
-            super().__init__(parent, width=w, height=h, bg=parent_bg, highlightthickness=0, bd=0)
-            self.f, self.label, self.cmd, self.style = f, text, command, style
-            self.w, self.h, self.padx = w, h, px(padx)
-            self.enabled, self.hover, self.down = enabled, False, False
-            self.configure(cursor="hand2" if enabled else "arrow")
-            self.bind("<Enter>", lambda e: self._upd(hover=True))
-            self.bind("<Leave>", lambda e: self._upd(hover=False, down=False))
-            self.bind("<ButtonPress-1>", lambda e: self._upd(down=True))
-            self.bind("<ButtonRelease-1>", self._release)
-            self._draw()
-
-        def _upd(self, **kw):
-            for k, v in kw.items():
-                setattr(self, k, v)
-            self._draw()
-
-        def _release(self, e):
-            was_down = self.down
-            self._upd(down=False)
-            if was_down and self.enabled and 0 <= e.x <= self.w and 0 <= e.y <= self.h:
-                self.cmd()
-
-        def set_state(self, enabled):
-            self.enabled = enabled
-            self.hover = self.down = False
-            self.configure(cursor="hand2" if enabled else "arrow")
-            self._draw()
-
-        def set_text(self, text):
-            self.label = text
-            self.w = self.f.measure(text) + self.padx * 2
-            self.configure(width=self.w, height=self.h)
-            self._draw()
-
-        def _draw(self):
-            self.delete("all")
-            st, bg, fg, out = self.style, None, FG, None
-            if not self.enabled:
-                fg = DIM
-                bg = {
-                    "primary": T["btn_disabled_primary"],
-                    "secondary": T["btn_disabled_secondary"],
-                }.get(st)
-                out = BORDER if st == "secondary" else None
-            elif st == "primary":
-                bg = ACCENT_P if self.down else (ACCENT_H if self.hover else ACCENT)
-                fg = T["on_accent"]
-            elif st == "secondary":
-                bg = T["btn_secondary_hover"] if self.hover else SURF2
-                out = BORDER
-            else:  # ghost
-                fg = FG if self.hover else MUTED
-                bg = SURF2 if self.hover else None
-            if bg or out:
-                rrect(
-                    self,
-                    1,
-                    1,
-                    self.w - 1,
-                    self.h - 1,
-                    px(10),
-                    fill=bg or "",
-                    outline=out or "",
-                    width=1,
-                )
-            self.create_text(self.w / 2, self.h / 2, text=self.label, fill=fg, font=self.f)
-
-    class IconAction(tk.Canvas):
-        """Compact glass-style pill action with a visible label and hover tooltip."""
-
-        def __init__(self, parent, icon, label, tooltip, command, accent=ACCENT, parent_bg=SURF):
-            self.label = label
-            self.label_font = tkfont.Font(family=SANS, size=9)
-            self.requested_width = max(px(94), self.label_font.measure(label) + px(44))
-            self.w = self.requested_width
-            self.h = px(34)
-            super().__init__(
-                parent,
-                width=self.requested_width,
-                height=self.h,
-                bg=parent_bg,
-                highlightthickness=0,
-                bd=0,
-                cursor="hand2",
-            )
-            self.icon_image = action_icon_image(icon)
-            self.tooltip = tooltip
-            self.command = command
-            self.accent = accent
-            self.parent_bg = parent_bg
-            self.enabled = True
-            self.hover = False
-            self.down = False
-            self._tooltip_window = None
-            self._tooltip_after = None
-            self._close_after = None
-            self.bind("<Enter>", self._on_enter)
-            self.bind("<Leave>", self._on_leave)
-            self.bind("<ButtonPress-1>", self._on_press)
-            self.bind("<ButtonRelease-1>", self._on_release)
-            self.bind("<Configure>", self._on_configure, add="+")
-            self._draw()
-
-        def _on_configure(self, event):
-            self.w, self.h = event.width, event.height
-            self._draw()
-
-        def set_state(self, enabled):
-            self.enabled = bool(enabled)
-            self.hover = self.down = False
-            self.configure(cursor="hand2" if self.enabled else "arrow")
-            self._draw()
-
-        def set_command(self, command):
-            self.command = command
-
-        def _on_enter(self, _event=None):
-            self.hover = True
-            self._draw()
-            self._cancel_tooltip_timer("close")
-            self._cancel_tooltip_timer("show")
-            self._tooltip_after = self.after(420, self._show_tooltip)
-
-        def _on_leave(self, _event=None):
-            self.hover = self.down = False
-            self._draw()
-            self._cancel_tooltip_timer("show")
-            self._schedule_tooltip_close()
-
-        def _on_press(self, event):
-            if self.enabled and 0 <= event.x <= self.w and 0 <= event.y <= self.h:
-                self.down = True
-                self._draw()
-
-        def _on_release(self, event):
-            invoke = (
-                self.down and self.enabled and 0 <= event.x <= self.w and 0 <= event.y <= self.h
-            )
-            self.down = False
-            self._draw()
-            if invoke:
-                self.command()
-
-        def _cancel_tooltip_timer(self, which):
-            key = "_tooltip_after" if which == "show" else "_close_after"
-            callback_id = getattr(self, key)
-            if callback_id is not None:
-                try:
-                    self.after_cancel(callback_id)
-                except tk.TclError:
-                    pass
-                setattr(self, key, None)
-
-        def _schedule_tooltip_close(self, _event=None):
-            self._cancel_tooltip_timer("close")
-            self._close_after = self.after(220, self._hide_tooltip)
-
-        def _hide_tooltip(self):
-            self._cancel_tooltip_timer("close")
-            tip = self._tooltip_window
-            self._tooltip_window = None
-            if tip is not None:
-                try:
-                    tip.destroy()
-                except tk.TclError:
-                    pass
-
-        def _show_tooltip(self):
-            self._tooltip_after = None
-            if not self.hover or not self.winfo_exists():
-                return
-            self._hide_tooltip()
-            tip = tk.Toplevel(self.winfo_toplevel())
-            tip.overrideredirect(True)
-            tip.configure(bg=BORDER)
-            self._tooltip_window = tip
-            label = tk.Label(
-                tip,
-                text=self.tooltip,
-                bg=T["tip_bg"],
-                fg=FG,
-                font=(SANS, 9),
-                padx=px(9),
-                pady=px(5),
-                highlightthickness=1,
-                highlightbackground=self.accent,
-            )
-            label.pack(padx=1, pady=1)
-            tip.bind("<Enter>", lambda _event: self._cancel_tooltip_timer("close"))
-            tip.bind("<Leave>", self._schedule_tooltip_close)
-            tip.update_idletasks()
-            tip_width, tip_height = tip.winfo_reqwidth(), tip.winfo_reqheight()
-            screen_width, screen_height = tip.winfo_screenwidth(), tip.winfo_screenheight()
-            x = self.winfo_rootx() + (self.winfo_width() - tip_width) // 2
-            y = self.winfo_rooty() + self.winfo_height() + px(5)
-            x = max(px(6), min(x, screen_width - tip_width - px(6)))
-            if y + tip_height > screen_height - px(6):
-                y = max(px(6), self.winfo_rooty() - tip_height - px(5))
-            tip.geometry(f"+{x}+{y}")
-
-        def _draw(self):
-            self.delete("all")
-            base = T["pill"] if self.enabled else T["pill_disabled"]
-            outline = self.accent if self.hover and self.enabled else T["pill_outline"]
-            fill = T["pill_hover"] if self.hover and self.enabled else base
-            if self.down and self.enabled:
-                fill = T["pill_down"]
-            rrect(
-                self,
-                px(1),
-                px(1),
-                self.w - px(1),
-                self.h - px(1),
-                self.h / 2,
-                fill=fill,
-                outline=outline,
-                width=2 if self.hover and self.enabled else 1,
-            )
-            p = px
-            badge = self.accent if self.enabled else T["badge_disabled"]
-            self.create_oval(
-                p(7), self.h / 2 - p(9), p(25), self.h / 2 + p(9), fill=badge, outline=""
-            )
-            self.create_image(p(16), self.h / 2, image=self.icon_image)
-            self.create_text(
-                p(32),
-                self.h / 2,
-                text=self.label,
-                anchor="w",
-                fill=FG if self.enabled else DIM,
-                font=self.label_font,
-            )
+    # The buttons, fields, menus and messages of this window (controls.py).
+    ui = controls.build(THEME, T, px)
+    Btn, IconAction, Chip = ui.Btn, ui.IconAction, ui.Chip
+    card, section_header, messagebox = ui.card, ui.section_header, ui.messagebox
 
     class MenuAction:
         """An action of a clip card's "More" menu, with IconAction's switches."""
@@ -481,105 +179,6 @@ def _run_window(restore=None):
 
         def item(self):
             return self.label, self.command if self.enabled else None
-
-    class Chip(tk.Canvas):
-        def __init__(self, parent, parent_bg=BG):
-            super().__init__(
-                parent, width=px(10), height=px(30), bg=parent_bg, highlightthickness=0, bd=0
-            )
-            self.f = tkfont.Font(family=SANS, size=9)
-
-        def set(self, text, color):
-            w, h = self.f.measure(text) + px(46), px(30)
-            self.configure(width=w, height=h)
-            self.delete("all")
-            rrect(self, 1, 1, w - 1, h - 1, h / 2, fill=SURF2, outline=BORDER)
-            r, cx = px(4), px(17)
-            self.create_oval(cx - r, h / 2 - r, cx + r, h / 2 + r, fill=color, outline="")
-            self.create_text(px(30), h / 2, text=text, anchor="w", fill=FG, font=self.f)
-
-    class Progress(tk.Canvas):
-        def __init__(self, parent, parent_bg=SURF):
-            super().__init__(parent, height=px(10), bg=parent_bg, highlightthickness=0, bd=0)
-            self.cur = self.target = 0.0
-            self.bind("<Configure>", lambda e: self._draw())
-            self._tick()
-
-        def set(self, v, instant=False):
-            self.target = max(0.0, min(100.0, float(v)))
-            if instant:
-                self.cur = self.target
-                self._draw()
-
-        def _tick(self):
-            if abs(self.target - self.cur) > 0.05:
-                self.cur += (self.target - self.cur) * 0.22
-                self._draw()
-            self.after(30, self._tick)
-
-        def _draw(self):
-            self.delete("all")
-            w, h = self.winfo_width(), self.winfo_height()
-            if w < 4:
-                return
-            rrect(self, 0, 0, w, h, h / 2, fill=SURF2, outline="")
-            fw = w * self.cur / 100
-            if fw > 1:
-                rrect(self, 0, 0, max(fw, h), h, h / 2, fill=ACCENT, outline="")
-
-    class Steps(tk.Canvas):
-        NAMES = ["Fetch audio", "Transcribe", "Save files"]
-
-        def __init__(self, parent, parent_bg=SURF):
-            super().__init__(parent, height=px(34), bg=parent_bg, highlightthickness=0, bd=0)
-            self.phase = 0
-            self.f = tkfont.Font(family=SANS, size=10)
-            self.fb = tkfont.Font(family=SEMI, size=9)
-            self.bind("<Configure>", lambda e: self._draw())
-
-        def set(self, phase):
-            self.phase = phase
-            self._draw()
-
-        def _draw(self):
-            self.delete("all")
-            w, h = self.winfo_width(), self.winfo_height()
-            if w < 10:
-                return
-            n, r, cy = len(self.NAMES), px(11), h / 2
-            seg = w / n
-            for i, name in enumerate(self.NAMES):
-                done, active = self.phase > i + 1, self.phase == i + 1
-                col = OK if done else (ACCENT if active else BORDER)
-                cx = i * seg + r + 2
-                self.create_oval(
-                    cx - r,
-                    cy - r,
-                    cx + r,
-                    cy + r,
-                    fill=col if (done or active) else SURF2,
-                    outline=col,
-                )
-                self.create_text(
-                    cx,
-                    cy,
-                    text="\u2713" if done else str(i + 1),
-                    font=self.fb,
-                    fill=T["on_accent"] if (done or active) else DIM,
-                )
-                self.create_text(
-                    cx + r + px(9),
-                    cy,
-                    text=name,
-                    anchor="w",
-                    font=self.f,
-                    fill=FG if (done or active) else DIM,
-                )
-                if i < n - 1:
-                    x1 = cx + r + px(9) + self.f.measure(name) + px(14)
-                    x2 = (i + 1) * seg + 2 - px(12)
-                    if x2 > x1:
-                        self.create_line(x1, cy, x2, cy, fill=OK if done else BORDER, width=2)
 
     def make_icon():
         image = tk.PhotoImage(file=str((PROJECT_DIR / "logo.png")))
@@ -681,91 +280,6 @@ def _run_window(restore=None):
         if window.winfo_ismapped():
             apply_icon()
 
-    def dark_dialog(parent, title, message, kind="error"):
-        d = tk.Toplevel(parent)
-        d.withdraw()
-        d.title(title)
-        d.configure(bg=SURF)
-        d.transient(parent)
-        d.resizable(False, False)
-        body = tk.Frame(d, bg=SURF, padx=px(28), pady=px(24))
-        body.pack()
-        row = tk.Frame(body, bg=SURF)
-        row.pack(anchor="w")
-        ic = tk.Canvas(row, width=px(40), height=px(40), bg=SURF, highlightthickness=0)
-        col = ERR if kind == "error" else WARN
-        ic.create_oval(2, 2, px(40) - 2, px(40) - 2, fill=col, outline="")
-        ic.create_text(
-            px(20), px(20), text="!" if kind != "info" else "i", fill=BG, font=(SANS, 16, "bold")
-        )
-        ic.pack(side="left", anchor="n")
-        tk.Label(
-            row, text=message, bg=SURF, fg=FG, font=(SANS, 10), justify="left", wraplength=px(400)
-        ).pack(side="left", padx=(px(16), 0))
-        bf = tk.Frame(body, bg=SURF)
-        bf.pack(fill="x", pady=(px(22), 0))
-        Btn(bf, "OK", d.destroy, "primary", padx=34, height=38, parent_bg=SURF).pack(side="right")
-        d.update_idletasks()
-        x = parent.winfo_rootx() + (parent.winfo_width() - d.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - d.winfo_reqheight()) // 2
-        d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        d.deiconify()
-        dark_titlebar(d, SURF)
-        d.bind("<Return>", lambda e: d.destroy())
-        d.bind("<Escape>", lambda e: d.destroy())
-        d.grab_set()
-        d.focus_set()
-        parent.wait_window(d)
-
-    def card(parent, pad_y=18):
-        outer = tk.Frame(parent, bg=SURF, highlightbackground=BORDER, highlightthickness=1, bd=0)
-        inner = tk.Frame(outer, bg=SURF)
-        inner.pack(fill="both", expand=True, padx=px(22), pady=px(pad_y))
-        return outer, inner
-
-    def section_header(parent, breadcrumb, title, subtitle, title_badge=None):
-        shell = tk.Frame(parent, bg=BG)
-        shell.pack(fill="x")
-        header = tk.Frame(shell, bg=BG, height=px(52))
-        header.pack(fill="x", padx=px(26), pady=(px(10), px(10)))
-        header.pack_propagate(False)
-        tk.Frame(header, bg=ACCENT, width=px(4), height=px(52)).pack(
-            side="left", fill="y", padx=(0, px(14))
-        )
-        title_group = tk.Frame(header, bg=BG)
-        title_group.pack(side="left", fill="x", expand=True)
-        tk.Label(
-            title_group,
-            text=breadcrumb,
-            anchor="w",  # a narrow window shortens the end, not both sides
-            bg=BG,
-            fg=ACCENT_H,
-            font=(SEMI, 8),
-        ).pack(anchor="w")
-        title_row = tk.Frame(title_group, bg=BG)
-        title_row.pack(anchor="w", pady=(px(2), 0))
-        tk.Label(title_row, text=title, bg=BG, fg=FG, font=(SEMI, 19)).pack(side="left")
-        if title_badge is not None:
-            tk.Label(
-                title_row,
-                text=title_badge,
-                bg=T["badge_bg"],
-                fg=T["badge_fg"],
-                font=(SEMI, 9),
-                padx=px(9),
-                pady=px(3),
-            ).pack(side="left", padx=(px(11), 0), pady=(px(4), 0))
-        tk.Label(
-            title_group,
-            text=subtitle,
-            bg=BG,
-            fg=MUTED,
-            font=(SANS, 9),
-            wraplength=px(720),
-            justify="left",
-        ).pack(anchor="w")
-        return header, title_row
-
     # ---------------- application ----------------
     class App(tk.Tk):
         def __init__(self, restore=None):
@@ -799,14 +313,11 @@ def _run_window(restore=None):
             # Project folder of a running Create/Redo clips job (None otherwise).
             self.clip_job_project = None
             self.clip_job_view = None
-            # Caption-editor re-transcriptions that have Whisper loaded in
-            # this process right now. Clip jobs wait until this is zero.
-            self.whisper_jobs = 0
-            self.whisper_lock = threading.Lock()
-            # ChatGPT, image or Instagram requests running in this process.
+            # ChatGPT, image, Instagram or clip-saving requests running in this process.
             self.background_requests = 0
-            self.open_menu = None
+            self.request_lock = threading.Lock()
             self.spending_accepted = None  # (month, limit) the user said yes to
+            self.project_pictures = {}
             self.app_busy = False
             self.finished = True
             self.cancelled = False
@@ -823,69 +334,14 @@ def _run_window(restore=None):
             self._styles()
             self._build()
             self._restore_after_theme_switch()
-            self.after(30, lambda: dark_titlebar(self, BG))
+            self.after(30, lambda: ui.title_bar(self))
             self.after(100, self._pump)
             self.protocol("WM_DELETE_WINDOW", self._close)
 
         # ---------- styles ----------
         def _styles(self):
+            ui.dress(self)  # buttons, fields, lists and bars
             st = ttk.Style(self)
-            st.theme_use("clam")
-            st.configure(
-                "Dark.TCombobox",
-                fieldbackground=SURF2,
-                background=SURF2,
-                foreground=FG,
-                arrowcolor=MUTED,
-                bordercolor=BORDER,
-                lightcolor=SURF2,
-                darkcolor=SURF2,
-                padding=(px(10), px(8)),
-                relief="flat",
-                selectbackground=SURF2,
-                selectforeground=FG,
-                arrowsize=px(16),
-            )
-            st.map(
-                "Dark.TCombobox",
-                fieldbackground=[("readonly", SURF2)],
-                foreground=[("readonly", FG)],
-                selectbackground=[("readonly", SURF2)],
-                selectforeground=[("readonly", FG)],
-                bordercolor=[("focus", ACCENT), ("hover", DIM)],
-                arrowcolor=[("hover", FG)],
-            )
-            self.option_add("*TCombobox*Listbox.background", SURF2)
-            self.option_add("*TCombobox*Listbox.foreground", FG)
-            self.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-            self.option_add("*TCombobox*Listbox.selectForeground", T["on_accent"])
-            self.option_add("*TCombobox*Listbox.font", (SANS, 10))
-            self.option_add("*TCombobox*Listbox.borderWidth", 0)
-            st.layout(
-                "Dark.Vertical.TScrollbar",
-                [
-                    (
-                        "Vertical.Scrollbar.trough",
-                        {
-                            "sticky": "ns",
-                            "children": [
-                                ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})
-                            ],
-                        },
-                    )
-                ],
-            )
-            st.configure(
-                "Dark.Vertical.TScrollbar",
-                troughcolor=SURF2,
-                background=BORDER,
-                bordercolor=SURF2,
-                lightcolor=BORDER,
-                darkcolor=BORDER,
-                gripcount=0,
-                width=px(12),
-            )
-            st.map("Dark.Vertical.TScrollbar", background=[("active", DIM), ("pressed", MUTED)])
             st.configure(
                 "Workspace.TNotebook",
                 background=BG,
@@ -923,22 +379,20 @@ def _run_window(restore=None):
                 darkcolor=[("selected", BG), ("active", BG), ("!disabled", BG)],
                 focuscolor=[("selected", BG), ("active", BG), ("!disabled", BG)],
             )
-            st.configure(
-                "Dark.Horizontal.TProgressbar",
-                troughcolor=SURF2,
-                background=ACCENT,
-                bordercolor=BORDER,
-                lightcolor=ACCENT_H,
-                darkcolor=ACCENT,
-                thickness=px(12),
-            )
 
         # ---------- layout ----------
         def _build(self):
             self.workspace_nav = tk.Frame(self, bg=BG)
-            self.workspace_nav.pack(fill="x", padx=px(24), pady=(px(10), px(5)))
+            self.workspace_nav.pack(fill="x", padx=px(24), pady=px(10))
             self.workspace_divider = tk.Frame(self, bg=T["divider"], height=px(1))
-            self.workspace_divider.pack(fill="x", padx=px(24), pady=(0, px(4)))
+            self.workspace_divider.pack(fill="x")
+            try:
+                self._mark = ui.shapes.picture(PROJECT_DIR / "logo.png", px(32), px(8))
+                tk.Label(self.workspace_nav, image=self._mark, bg=BG, bd=0).pack(
+                    side="left", padx=(0, px(16))
+                )
+            except OSError:
+                pass  # no logo file
             self.notebook = ttk.Notebook(
                 self, style="Workspace.TNotebook", takefocus=False, padding=0
             )
@@ -963,12 +417,12 @@ def _run_window(restore=None):
                     self.workspace_nav,
                     label,
                     lambda target=page: self._select_workspace(target),
-                    "ghost",
-                    padx=15,
-                    height=34,
+                    "nav",
+                    padx=16,
+                    height=36,
                     parent_bg=BG,
                 )
-                button.pack(side="left", padx=(0, px(6)))
+                button.pack(side="left", padx=(0, px(4)))
                 self.workspace_nav_buttons[page] = button
             # Dark / Light switch, at the top of every page.
             theme_switch = tk.Frame(self.workspace_nav, bg=BG)
@@ -976,19 +430,15 @@ def _run_window(restore=None):
             tk.Label(theme_switch, text="Theme", bg=BG, fg=MUTED, font=(SANS, 9)).pack(
                 side="left", padx=(0, px(8))
             )
-            self.theme_buttons = {}
-            for name in ("dark", "light"):
-                theme_button = Btn(
-                    theme_switch,
-                    THEME_LABELS[name],
-                    lambda chosen=name: self._switch_theme(chosen),
-                    "primary" if name == THEME else "secondary",
-                    padx=14,
-                    height=32,
-                    parent_bg=BG,
-                )
-                theme_button.pack(side="left", padx=(px(4), 0))
-                self.theme_buttons[name] = theme_button
+            switch, self.theme_buttons = ui.segments(
+                theme_switch,
+                [(name, THEME_LABELS[name]) for name in ("dark", "light")],
+                THEME,
+                self._switch_theme,
+                height=28,
+                sky={"dark": "moon", "light": "sun"},
+            )
+            switch.pack(side="left")
             self._sync_workspace_nav()
 
             def focus_source_url(_event=None):
@@ -1011,7 +461,6 @@ def _run_window(restore=None):
             main.pack(fill="both", expand=True)
             head, _ = section_header(
                 main,
-                "MWN  /  CREATE",
                 "Create",
                 "Transcribe talks locally and prepare share-ready clips.",
             )
@@ -1024,46 +473,12 @@ def _run_window(restore=None):
             self.chip_dev.set("Device: auto-detect", DIM)
             self._model_chip()
             content = tk.Frame(main, bg=BG)
-            content.pack(fill="both", expand=True, padx=px(26), pady=(0, px(18)))
+            content.pack(fill="both", expand=True, padx=px(26), pady=(0, px(14)))
 
             # source card: kept compact (title line, one input row, one options
             # line) so the transcript card below gets most of the height.
-            c1, i1 = card(content, pad_y=12)
-            c1.pack(fill="x", pady=(px(14), px(12)))
-
-            def hover_hint(widget, text):
-                tip = [None]
-
-                def show(_event=None):
-                    hide()
-                    window = tk.Toplevel(widget)
-                    window.overrideredirect(True)
-                    window.configure(bg=BORDER)
-                    tk.Label(
-                        window,
-                        text=text,
-                        bg=T["tip_bg"],
-                        fg=FG,
-                        font=(SANS, 9),
-                        padx=px(9),
-                        pady=px(5),
-                    ).pack(padx=1, pady=1)
-                    window.geometry(
-                        f"+{widget.winfo_rootx()}+{widget.winfo_rooty() + widget.winfo_height() + px(4)}"
-                    )
-                    tip[0] = window
-
-                def hide(_event=None):
-                    if tip[0] is not None:
-                        try:
-                            tip[0].destroy()
-                        except tk.TclError:
-                            pass
-                        tip[0] = None
-
-                widget.bind("<Enter>", show, add="+")
-                widget.bind("<Leave>", hide, add="+")
-                widget.bind("<ButtonPress>", hide, add="+")
+            c1, i1 = card(content, pad_y=16)
+            c1.pack(fill="x", pady=(px(4), px(12)))
 
             title_row = tk.Frame(i1, bg=SURF)
             title_row.pack(fill="x")
@@ -1080,33 +495,19 @@ def _run_window(restore=None):
 
             # One row: URL box, language, task, and the action buttons.
             row = tk.Frame(i1, bg=SURF)
-            row.pack(fill="x", pady=(px(8), 0))
-            ef = tk.Frame(row, bg=SURF2, highlightbackground=BORDER, highlightthickness=1, bd=0)
-            ef.pack(side="left", fill="x", expand=True)
-            self.entry = tk.Entry(
-                ef,
-                textvariable=self.url,
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                font=(SANS, 11),
-                selectbackground=ACCENT,
-                selectforeground=T["on_accent"],
-            )
-            self.entry.pack(fill="x", expand=True, padx=px(12), ipady=px(7))
+            row.pack(fill="x", pady=(px(12), 0))
+            ef, self.entry = ui.field(row, size=11, pad=8, textvariable=self.url)
             # Hint shown inside the empty box (replaces the "YOUTUBE URL" label).
             url_hint = tk.Label(
-                ef, text="Paste a YouTube URL", bg=SURF2, fg=DIM, font=(SANS, 11), cursor="xterm"
+                ef, text="Paste a YouTube URL", bg=SURF2, fg=DIM, font=(SANS, 11),
+                cursor="xterm", anchor="w",
             )
 
             def refresh_url_hint(*_args):
                 if self.url.get() or self.focus_get() is self.entry:
                     url_hint.place_forget()
                 else:
-                    url_hint.place(x=px(12), rely=0.5, anchor="w")
+                    url_hint.place(x=px(12), rely=0.5, relwidth=1, width=-px(24), anchor="w")
 
             def focus_entry(_event=None):
                 self.entry.focus_set()
@@ -1114,12 +515,8 @@ def _run_window(restore=None):
             url_hint.bind("<Button-1>", focus_entry)
             self.url.trace_add("write", refresh_url_hint)
 
-            def entry_focus(focused):
-                ef.configure(highlightbackground=ACCENT if focused else BORDER)
-                refresh_url_hint()
-
-            self.entry.bind("<FocusIn>", lambda e: entry_focus(True))
-            self.entry.bind("<FocusOut>", lambda e: entry_focus(False))
+            for event in ("<FocusIn>", "<FocusOut>"):
+                self.entry.bind(event, refresh_url_hint, add="+")
             self.entry.bind("<Return>", lambda e: self.start())
             refresh_url_hint()
 
@@ -1132,8 +529,8 @@ def _run_window(restore=None):
                 style="Dark.TCombobox",
                 font=(SANS, 10),
             )
-            cb1.pack(side="left", padx=(px(10), 0), ipady=px(4))
-            hover_hint(cb1, "Language of the video (Auto-detect works for most talks)")
+            cb1.pack(side="left", padx=(px(8), 0), fill="y")
+            ui.tooltip(cb1, "Language of the video (Auto-detect works for most talks)")
             cb2 = ttk.Combobox(
                 row,
                 textvariable=self.task,
@@ -1143,44 +540,37 @@ def _run_window(restore=None):
                 style="Dark.TCombobox",
                 font=(SANS, 10),
             )
-            cb2.pack(side="left", padx=(px(8), 0), ipady=px(4))
-            hover_hint(cb2, "Task: transcribe in the original language, or translate")
+            cb2.pack(side="left", padx=(px(8), 0), fill="y")
+            ui.tooltip(cb2, "Task: transcribe in the original language, or translate")
             for cb in (cb1, cb2):
                 cb.bind("<<ComboboxSelected>>", lambda e, c=cb: c.selection_clear())
-            Btn(row, "Paste", self._paste, "secondary", padx=16, height=36).pack(
-                side="left", padx=(px(10), 0)
+            Btn(row, "Paste", self._paste, "secondary", padx=16, height=38).pack(
+                side="left", padx=(px(8), 0)
             )
-            self.start_btn = Btn(row, "Transcribe", self.start, "primary", padx=22, height=36)
+            self.start_btn = Btn(row, "Transcribe", self.start, "primary", padx=24, height=38)
             self.start_btn.pack(side="left", padx=(px(8), 0))
             self.cancel_btn = Btn(
-                row, "Cancel", self._cancel, "ghost", padx=14, height=36, enabled=False
+                row, "Cancel", self._cancel, "ghost", padx=14, height=38, enabled=False
             )
             self.cancel_btn.pack(side="left", padx=(px(4), 0))
+            # When the window is narrow it is
+            # this box that gets shorter, and no button is cut off.
+            for part in reversed(row.winfo_children()):
+                if part is not ef:
+                    place = part.pack_info()
+                    part.pack_forget()
+                    part.pack(**{**place, "side": "right"})
+            ef.pack(side="left", fill="x", expand=True)
 
             # Clip options on one line: the main switch, then the options it
             # controls (greyed out while it is off). Explanations on hover.
             clip_options = tk.Frame(i1, bg=SURF)
-            clip_options.pack(fill="x", pady=(px(8), 0))
+            clip_options.pack(fill="x", pady=(px(12), 0))
 
-            def option(text, variable, hint, command=None, font=(SANS, 10)):
-                check = tk.Checkbutton(
-                    clip_options,
-                    text=text,
-                    variable=variable,
-                    command=command,
-                    bg=SURF,
-                    fg=FG,
-                    activebackground=SURF,
-                    activeforeground=FG,
-                    disabledforeground=T["disabled_fg"],
-                    selectcolor=SURF2,
-                    font=font,
-                    bd=0,
-                    highlightthickness=0,
-                    cursor="hand2",
-                )
-                check.pack(side="left", padx=(0, px(18)))
-                hover_hint(check, hint)
+            def option(text, variable, hint, command=None, strong=False):
+                check = ui.check(clip_options, text, variable, command, strong)
+                check.pack(side="left", padx=(0, px(20)))
+                ui.tooltip(check, hint)
                 return check
 
             self.make_clips_check = option(
@@ -1188,10 +578,10 @@ def _run_window(restore=None):
                 self.make_clips,
                 "After transcription, AI keeps every clip scoring 60%+ (up to 15)",
                 self._toggle_clip_options,
-                font=(SEMI, 10),
+                strong=True,
             )
             tk.Frame(clip_options, bg=T["line"], width=1, height=px(18)).pack(
-                side="left", padx=(0, px(18))
+                side="left", padx=(0, px(20))
             )
             self.longer_check = option(
                 f"Allow longer clips ({LONG_CLIP_SECONDS} sec)",
@@ -1205,15 +595,28 @@ def _run_window(restore=None):
                 "A different readable color, font and look for each clip",
                 self._random_caption_styles_toggled,
             )
+            self.auto_nasheed = tk.BooleanVar(value=auto_nasheed_enabled())
+
+            def save_auto_nasheed():
+                save_settings(auto_nasheed=bool(self.auto_nasheed.get()))
+
+            self.save_auto_nasheed = save_auto_nasheed
+            self.nasheed_check = option(
+                "Add a nasheed",
+                self.auto_nasheed,
+                "Puts a quiet nasheed that suits each new clip under the speaker. It is chosen on "
+                "this PC from your own library: Setup, then Nasheeds",
+                save_auto_nasheed,
+            )
             self._toggle_clip_options()
 
             # progress card
             c2, i2 = card(content)
-            c2.pack(fill="x", pady=(0, px(14)))
-            self.steps = Steps(i2)
+            c2.pack(fill="x", pady=(0, px(12)))
+            self.steps = ui.Steps(i2)
             self.steps.pack(fill="x")
             srow = tk.Frame(i2, bg=SURF)
-            srow.pack(fill="x", pady=(px(10), px(10)))
+            srow.pack(fill="x", pady=(px(12), px(10)))
             tk.Label(
                 srow,
                 textvariable=self.status,
@@ -1225,7 +628,7 @@ def _run_window(restore=None):
             ).pack(side="left")
             self.pct = tk.Label(srow, text="", bg=SURF, fg=ACCENT_H, font=(SEMI, 10))
             self.pct.pack(side="right")
-            self.bar = Progress(i2)
+            self.bar = ui.Progress(i2)
             self.bar.pack(fill="x")
 
             # transcript card
@@ -1261,7 +664,7 @@ def _run_window(restore=None):
             )
             self.copy_transcript_btn.pack(side="right", padx=(0, px(8)))
 
-            tw = tk.Frame(i3, bg=SURF2, highlightbackground=BORDER, highlightthickness=1, bd=0)
+            tw = ttk.Frame(i3, style="Inset.TFrame")
             tw.pack(fill="both", expand=True)
             self.text = tk.Text(
                 tw,
@@ -1282,23 +685,35 @@ def _run_window(restore=None):
                 selectforeground=T["on_accent"],
             )
             sb = ttk.Scrollbar(
-                tw, orient="vertical", command=self.text.yview, style="Dark.Vertical.TScrollbar"
+                tw, orient="vertical", command=self.text.yview, style="Inset.Vertical.TScrollbar"
             )
             self.text.configure(yscrollcommand=sb.set)
-            sb.pack(side="right", fill="y")
-            self.text.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y", padx=px(2), pady=px(6))
+            self.text.pack(side="left", fill="both", expand=True, padx=(px(6), 0), pady=px(6))
             self.empty = tk.Label(
                 self.text,
                 text="Your transcript will appear here",
+                image=ui.shapes.icon(controls.ICONS / "transcript.png", px(34), DIM),
+                compound="top",
                 bg=SURF2,
-                fg=DIM,
+                fg=MUTED,
                 font=(SANS, 11),
+                pady=px(8),
+            )
+            self.empty.image = ui.shapes.icon(controls.ICONS / "transcript.png", px(34), DIM)
+            # A low window has no room for the picture above the words.
+            self.text.bind(
+                "<Configure>",
+                lambda event: self.empty.configure(
+                    image=self.empty.image if event.height >= px(84) else ""
+                ),
+                add="+",
             )
             self._refresh_empty()
 
             # footer
             foot = tk.Frame(content, bg=BG)
-            foot.pack(fill="x", pady=(px(12), 0))
+            foot.pack(fill="x", pady=(px(10), 0))
             tk.Label(
                 foot,
                 text="Runs on this PC  ·  Files stay in the app's folder",
@@ -1311,8 +726,8 @@ def _run_window(restore=None):
                 text="Ctrl+L URL  ·  Ctrl+1–4 tabs",
                 bg=BG,
                 fg=DIM,
-                font=(SANS, 8),
-            ).pack(side="left", padx=(px(14), 0))
+                font=(SANS, 9),
+            ).pack(side="right")
 
             self._build_setup_page()
             self._show_clip_welcome()
@@ -1331,29 +746,48 @@ def _run_window(restore=None):
                 bg=BG,
             )
             clip_welcome.pack(fill="both", expand=True)
-            clip_head, _ = section_header(
-                clip_welcome,
-                STUDIO_BREADCRUMB,
-                "Your projects will appear here",
-                "Open a saved project or start a transcription. Every transcription is saved "
-                "as a project, and you can create reels from it at any time.",
+            # In the middle of the page, with the two ways to go on.
+            middle = tk.Frame(clip_welcome, bg=BG)
+            middle.place(relx=0.5, rely=0.44, anchor="center")
+            sign = tk.Label(
+                middle,
+                image=ui.shapes.icon(controls.ICONS / "preview.png", px(56), ACCENT),
+                bg=BG,
+                bd=0,
             )
+            sign.image = ui.shapes.icon(controls.ICONS / "preview.png", px(56), ACCENT)
+            sign.pack()
+            for text, color, font, gap in (
+                ("Your projects will appear here", FG, (SEMI, 18), 14),
+                (
+                    "Open a saved project or start a transcription. Every transcription is saved "
+                    "as a project, and you can create reels from it at any time.",
+                    MUTED,
+                    (SANS, 10),
+                    6,
+                ),
+            ):
+                tk.Label(middle, text=text, bg=BG, fg=color, font=font, wraplength=px(460)).pack(
+                    pady=(px(gap), 0)
+                )
+            choices = tk.Frame(middle, bg=BG)
+            choices.pack(pady=(px(20), 0))
             Btn(
-                clip_head,
+                choices,
                 "New transcription",
                 lambda: self.notebook.select(self.home_page),
                 "primary",
-                height=36,
+                height=38,
                 parent_bg=BG,
-            ).pack(side="right")
+            ).pack(side="left")
             Btn(
-                clip_head,
+                choices,
                 "Browse projects",
                 self._show_projects,
                 "secondary",
-                height=36,
+                height=38,
                 parent_bg=BG,
-            ).pack(side="right", padx=(0, px(8)))
+            ).pack(side="left", padx=(px(8), 0))
 
         def _clips_show_deleted_project(self, deleted=None):
             """True when the studio shows clips of ``deleted`` (or of any project
@@ -1396,6 +830,7 @@ def _run_window(restore=None):
             }
             self.restart_state = {
                 "page": pages.get(self.notebook.select(), "home"),
+                "setup_tab": self.setup_view.tab,
                 "clips_project_dir": getattr(self, "clips_project_dir", None),
                 "url": self.url.get(),
                 "lang": self.lang.get(),
@@ -1441,6 +876,7 @@ def _run_window(restore=None):
                 "projects": self.projects_page,
                 "setup": self.setup_page,
             }.get(state.get("page"), self.home_page)
+            self.setup_view.open_tab(state.get("setup_tab") or "general")
             self.notebook.select(page)
             self._sync_workspace_nav()
 
@@ -1455,11 +891,12 @@ def _run_window(restore=None):
         def _sync_workspace_nav(self):
             selected = self.notebook.select()
             for page, button in self.workspace_nav_buttons.items():
-                button.style = "primary" if selected == str(page) else "ghost"
+                button.style = "nav_on" if selected == str(page) else "nav"
                 button._draw()
 
         def _workspace_tab_changed(self, _event=None):
             self._sync_workspace_nav()
+            self.setup_view.nasheeds.stop()
             try:
                 active_page = self.nametowidget(self.notebook.select())
             except (KeyError, tk.TclError):
@@ -1475,59 +912,53 @@ def _run_window(restore=None):
             """The Setup tab (2.9.53): services, keys and the health check.
             Everything about it lives in setup_page.py."""
 
-            def show_dialog(d):
-                d.update_idletasks()
-                x = self.winfo_rootx() + (self.winfo_width() - d.winfo_reqwidth()) // 2
-                y = self.winfo_rooty() + (self.winfo_height() - d.winfo_reqheight()) // 2
-                d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-                d.deiconify()
-                dark_titlebar(d, SURF)
-                d.grab_set()
-
             def busy():
                 editors = getattr(self, "clip_editors", {}).values()
                 return bool(
                     self.app_busy
                     or self._busy()
-                    or self.whisper_jobs
                     or self.background_requests
                     or any(session["process"].poll() is None for session in editors)
                 )
 
+            kit = SimpleNamespace(
+                tk=tk,
+                ttk=ttk,
+                messagebox=messagebox,
+                ui=ui,
+                px=px,
+                Btn=Btn,
+                Chip=Chip,
+                card=card,
+                section_header=section_header,
+                show_dialog=lambda d: ui.show_dialog(d, self),
+                alert=self._alert,
+                SANS=SANS,
+                SEMI=SEMI,
+                BG=BG,
+                SURF=SURF,
+                SURF2=SURF2,
+                BORDER=BORDER,
+                LINE=T["line"],
+                FG=FG,
+                MUTED=MUTED,
+                DIM=DIM,
+                ACCENT_H=ACCENT_H,
+                OK=OK,
+                WARN=WARN,
+                ERR=ERR,
+            )
             self.setup_view = SetupPage(
                 self,
                 self.setup_page,
-                SimpleNamespace(
-                    tk=tk,
-                    ttk=ttk,
-                    messagebox=messagebox,
-                    px=px,
-                    Btn=Btn,
-                    Chip=Chip,
-                    card=card,
-                    section_header=section_header,
-                    show_dialog=show_dialog,
-                    alert=self._alert,
-                    SANS=SANS,
-                    SEMI=SEMI,
-                    BG=BG,
-                    SURF=SURF,
-                    SURF2=SURF2,
-                    BORDER=BORDER,
-                    LINE=T["line"],
-                    FG=FG,
-                    MUTED=MUTED,
-                    DIM=DIM,
-                    ACCENT_H=ACCENT_H,
-                    OK=OK,
-                    WARN=WARN,
-                    ERR=ERR,
-                ),
+                kit,
                 SimpleNamespace(
                     busy=busy,
                     update=self._update_components,
                     repair=self._repair_app,
                     call=lambda fn: self.q.put(("ui_call", fn)),
+                    auto_nasheed=self.auto_nasheed,
+                    save_auto_nasheed=self.save_auto_nasheed,
                 ),
             )
 
@@ -1575,14 +1006,14 @@ def _run_window(restore=None):
         def _start_request(self, work):
             """Run ``work`` on a thread, counted so that a repair (which closes
             the app) never cuts off a request that may already be paid for."""
-            with self.whisper_lock:
+            with self.request_lock:
                 self.background_requests += 1
 
             def run():
                 try:
                     work()
                 finally:
-                    with self.whisper_lock:
+                    with self.request_lock:
                         self.background_requests -= 1
 
             threading.Thread(target=run, daemon=True).start()
@@ -1635,7 +1066,7 @@ def _run_window(restore=None):
             # The clip options only matter when clips are made; grey them out
             # otherwise (their checked state is kept).
             state = "normal" if self.make_clips.get() else "disabled"
-            for check in (self.longer_check, self.random_styles_check):
+            for check in (self.longer_check, self.random_styles_check, self.nasheed_check):
                 check.configure(state=state, cursor="hand2" if state == "normal" else "arrow")
 
         def _show_clips(self, result, select=True):
@@ -1685,33 +1116,19 @@ def _run_window(restore=None):
             project_title = str(project_manifest.get("title") or "")
             head, title_row = section_header(
                 win,
-                STUDIO_BREADCRUMB,
                 "Your clips" if clip_count else "Transcript",
-                (project_title + "  ·  " if project_title else "")
-                + (
-                    "Vertical videos with captions, best first"
-                    if clip_count
-                    else "Transcript · no clips yet"
-                ),
-                f"{clip_count:02d}",
+                "Vertical videos with captions, best first" if clip_count else "No clips yet",
+                str(clip_count) if clip_count else None,
             )
             if project_dir.exists():
-                tk.Button(
+                Btn(
                     head,
-                    text="Delete project",
-                    command=lambda p=project_dir, w=win: self._delete_project(p, w),
-                    bg=BG,
-                    fg=T["danger_fg"],
-                    activebackground=T["danger_bg_active"],
-                    activeforeground=T["danger_fg_active"],
-                    relief="flat",
-                    bd=0,
-                    highlightthickness=1,
-                    highlightbackground=T["danger_border"],
-                    padx=px(14),
-                    pady=px(9),
-                    cursor="hand2",
-                    font=(SEMI, 9),
+                    "Delete project",
+                    lambda p=project_dir, w=win: self._delete_project(p, w),
+                    "danger",
+                    padx=14,
+                    height=36,
+                    parent_bg=BG,
                 ).pack(side="right")
             if has_project and clip_count:
                 # Projects without clips get "Create clips" in the panel below.
@@ -1735,22 +1152,11 @@ def _run_window(restore=None):
                 side="right", padx=(0, px(8))
             )
             self._finish_studio_header(title_row, project_title)
-            divider = tk.Frame(win, bg=T["line"], height=1)
-            divider.pack(fill="x")
-            gallery_meta = tk.Frame(win, bg=BG)
-            gallery_meta.pack(fill="x", padx=px(26), pady=(px(14), px(10)))
-            for text in (
-                ("INSTAGRAM REELS", "9:16 FORMAT", "RANKED BY AI SCORE") if clip_count else ()
-            ):
-                tk.Label(
-                    gallery_meta,
-                    text=text,
-                    bg=SURF2,
-                    fg=MUTED if text != "INSTAGRAM REELS" else T["highlight_fg"],
-                    font=(SEMI, 8),
-                    padx=px(9),
-                    pady=px(5),
-                ).pack(side="left", padx=(0, px(7)))
+            # One strip of a fixed height for progress and notices, so the cards
+            # below never move when something starts or finishes.
+            gallery_meta = tk.Frame(win, bg=BG, height=px(30))
+            gallery_meta.pack(fill="x", padx=px(26))
+            gallery_meta.pack_propagate(False)
             self.clip_notice = tk.StringVar(
                 value=(
                     "Preparing social post copy in background…"
@@ -1765,19 +1171,15 @@ def _run_window(restore=None):
                 fg=ACCENT_H,
                 font=(SEMI, 9),
             ).pack(side="right")
-            cover_status = tk.Label(
-                win,
-                text="Preparing reel covers…",
-                bg=SURF2,
-                fg=MUTED,
-                font=(SANS, 9),
-                anchor="w",
-            )
-            cover_status.pack(fill="x", padx=px(26), pady=(0, px(4)))
-            cover_status.pack_forget()
             cover_progress = ttk.Progressbar(
-                win, mode="determinate", maximum=100, style="Dark.Horizontal.TProgressbar"
+                gallery_meta,
+                mode="determinate",
+                maximum=100,
+                length=px(260),
+                style="Dark.Horizontal.TProgressbar",
             )
+            cover_status = ui.OneLine(gallery_meta, bg=BG)
+            cover_status.pack(side="left", fill="x", expand=True)
             change_tasks = {}
             spinner_active = [False]
 
@@ -1791,10 +1193,8 @@ def _run_window(restore=None):
                     cover_progress.configure(mode="determinate", value=0)
                     cover_progress.pack_forget()
                     return
-                if not cover_status.winfo_manager():
-                    cover_status.pack(fill="x", padx=px(26), pady=(0, px(4)), before=body)
                 if not cover_progress.winfo_manager():
-                    cover_progress.pack(fill="x", padx=px(26), pady=(0, px(10)), before=body)
+                    cover_progress.pack(side="left", padx=(0, px(12)), before=cover_status)
                 cover_status.configure(text=active[-1]["detail"])
                 if any(task["mode"] == "indeterminate" for task in active):
                     if not spinner_active[0]:
@@ -1832,12 +1232,7 @@ def _run_window(restore=None):
                 spinner_active[0] = False
                 cover_progress.configure(mode="determinate", value=0)
                 cover_progress.pack_forget()
-                if keep_status and detail:
-                    cover_status.configure(text=detail)
-                    if not cover_status.winfo_manager():
-                        cover_status.pack(fill="x", padx=px(26), pady=(0, px(4)), before=body)
-                else:
-                    cover_status.pack_forget()
+                cover_status.configure(text=detail if keep_status and detail else "")
 
             change_activity = {
                 "start": start_change,
@@ -1845,12 +1240,7 @@ def _run_window(restore=None):
                 "finish": finish_change,
             }
             if result.get("errors"):
-                warning = tk.Frame(
-                    win,
-                    bg=T["notice_bg"],
-                    highlightthickness=1,
-                    highlightbackground=T["notice_border"],
-                )
+                warning = ttk.Frame(win, style="Notice.TFrame")
                 warning.pack(fill="x", padx=px(26), pady=(0, px(10)))
                 tk.Label(
                     warning,
@@ -1866,17 +1256,10 @@ def _run_window(restore=None):
                     wraplength=px(1100),
                     justify="left",
                     anchor="w",
-                ).pack(fill="x", padx=px(12), pady=px(10))
+                ).pack(fill="x", padx=px(14), pady=px(10))
             if not result.get("clips"):
-                cover_status.pack_forget()
-                cover_progress.pack_forget()
-                empty_state = tk.Frame(
-                    win,
-                    bg=SURF,
-                    highlightthickness=1,
-                    highlightbackground=T["line"],
-                )
-                empty_state.pack(fill="both", expand=True, padx=px(26), pady=(px(8), px(26)))
+                empty_state = ttk.Frame(win, style="Card.TFrame")
+                empty_state.pack(fill="both", expand=True, padx=px(26), pady=(px(4), px(22)))
                 if not has_project:
                     tk.Label(
                         empty_state,
@@ -1940,13 +1323,13 @@ def _run_window(restore=None):
                 if transcript_path is not None:
                     tk.Label(
                         empty_state,
-                        text="TRANSCRIPT",
+                        text="Transcript",
                         bg=SURF,
-                        fg=ACCENT_H,
-                        font=(SEMI, 8),
+                        fg=FG,
+                        font=(SEMI, 10),
                         anchor="w",
                     ).pack(fill="x", padx=px(24), pady=(px(6), px(4)))
-                    viewer_frame = tk.Frame(empty_state, bg=SURF)
+                    viewer_frame = ttk.Frame(empty_state, style="Inset.TFrame")
                     viewer_frame.pack(fill="both", expand=True, padx=px(24), pady=(0, px(20)))
                     viewer = tk.Text(
                         viewer_frame,
@@ -1963,11 +1346,13 @@ def _run_window(restore=None):
                         viewer_frame,
                         orient="vertical",
                         command=viewer.yview,
-                        style="Dark.Vertical.TScrollbar",
+                        style="Inset.Vertical.TScrollbar",
                     )
                     viewer.configure(yscrollcommand=viewer_scroll.set)
-                    viewer_scroll.pack(side="right", fill="y")
-                    viewer.pack(side="left", fill="both", expand=True)
+                    viewer_scroll.pack(side="right", fill="y", padx=px(2), pady=px(6))
+                    viewer.pack(
+                        side="left", fill="both", expand=True, padx=(px(6), 0), pady=px(6)
+                    )
                     try:
                         viewer.insert(
                             "1.0",
@@ -1979,7 +1364,7 @@ def _run_window(restore=None):
                 return
 
             body = tk.Frame(win, bg=BG)
-            body.pack(fill="both", expand=True, padx=px(18), pady=(0, px(18)))
+            body.pack(fill="both", expand=True, padx=(px(26), px(10)), pady=(0, px(10)))
             self.clip_body = body
             canvas = tk.Canvas(body, bg=BG, highlightthickness=0, yscrollincrement=px(24))
             scrollbar = ttk.Scrollbar(
@@ -2021,80 +1406,60 @@ def _run_window(restore=None):
 
             card_entries = []
             for index, clip in enumerate(result["clips"]):
-                outer = tk.Frame(
-                    grid,
-                    bg=SURF,
-                    highlightbackground=T["line"],
-                    highlightthickness=1,
-                    width=px(470),
-                )
-                tk.Frame(outer, bg=ACCENT, height=px(2)).pack(fill="x")
-                top = tk.Frame(outer, bg=SURF)
-                top.pack(fill="x", padx=px(14), pady=(px(11), px(9)))
-                tk.Label(
-                    top,
-                    text="INSTAGRAM REEL",
-                    bg=T["score_bg"],
-                    fg=T["highlight_fg"],
-                    font=(SEMI, 8),
-                    padx=px(9),
-                    pady=px(5),
-                ).pack(side="left")
+                outer = ttk.Frame(grid, style="Card.TFrame", width=px(470))
+                # Every card has the same lines at the same height, whatever is
+                # in them, so the picture and the buttons never shift (2.9.72).
+                top = tk.Frame(outer, bg=SURF, height=px(24))
+                top.pack(fill="x", padx=px(16), pady=(px(13), 0))
+                top.pack_propagate(False)
                 metrics = tk.Frame(top, bg=SURF)
                 metrics.pack(side="right")
                 if clip.get("score") is not None:
-                    tk.Label(
-                        metrics,
-                        text=f"AI SCORE  {int(clip['score'])}%",
-                        bg=T["tag_bg"],
-                        fg=T["tag_fg"],
-                        font=(SEMI, 8),
-                        padx=px(8),
-                        pady=px(5),
+                    ui.tag(
+                        metrics, f"AI score {int(clip['score'])}%", T["score_bg"], T["score_fg"]
                     ).pack(side="right", padx=(px(6), 0))
-                tk.Label(
-                    metrics,
-                    text=f"{int(clip['duration'])} SEC",
-                    bg=SURF2,
-                    fg=MUTED,
-                    font=(SEMI, 8),
-                    padx=px(8),
-                    pady=px(5),
-                ).pack(side="right")
+                ui.tag(metrics, f"{int(clip['duration'])} sec", SURF2, MUTED).pack(side="right")
                 if clip.get("needs_review"):
                     # Borderline score, or the content check was unsure whether
                     # the clip keeps the speaker's meaning, a ruling's conditions
                     # or a sensitive topic's framing: check it before posting.
-                    tk.Label(
-                        metrics,
-                        text="NEEDS REVIEW",
-                        bg=SURF2,
-                        fg=WARN,
-                        font=(SEMI, 8),
-                        padx=px(8),
-                        pady=px(5),
-                    ).pack(side="right", padx=(0, px(6)))
-                    tk.Label(
-                        outer,
-                        text="Check before posting: "
-                        + "; ".join(str(r) for r in clip.get("review_reasons") or [])[:300],
-                        bg=SURF,
-                        fg=WARN,
-                        font=(SANS, 9),
-                        wraplength=px(440),
-                        justify="left",
-                        anchor="w",
-                    ).pack(fill="x", padx=px(14), pady=(0, px(8)))
+                    ui.tag(metrics, "Needs review", T["notice_bg"], T["notice_fg"]).pack(
+                        side="right", padx=(0, px(6))
+                    )
+                ui.OneLine(
+                    top,
+                    Path(str(clip.get("path") or "Instagram Reel")).stem,
+                    size=11,
+                    family=SEMI,
+                    fg=FG,
+                ).pack(side="left", fill="both", expand=True, padx=(0, px(8)))
+
+                # Always there, also when it is empty.
+                about = tk.Frame(outer, bg=SURF, height=px(24))
+                about.pack(fill="x", padx=px(16), pady=(px(2), px(6)))
+                about.pack_propagate(False)
+                about_lines = []
+                if clip.get("needs_review"):
+                    reasons = "; ".join(str(r) for r in clip.get("review_reasons") or [])
+                    about_lines.append(("Check before posting: " + reasons, WARN))
+                nasheed = recognised_title(clip.get("sound"))
+                if nasheed:
+                    about_lines.append((f"Nasheed: {nasheed}", MUTED))
+                for position, (line, color) in enumerate(about_lines):
+                    ui.OneLine(about, line, fg=color).pack(
+                        side="left",
+                        fill="both",
+                        expand=True,
+                        padx=(px(12) if position else 0, 0),
+                    )
 
                 main_content = tk.Frame(outer, bg=SURF)
-                main_content.pack(fill="both", expand=True, padx=px(14), pady=(0, px(14)))
-                poster_box = tk.Frame(
-                    main_content, bg=T["poster_bg"], width=px(152), height=px(270)
-                )
+                main_content.pack(fill="x", padx=px(16))
+                poster_box = tk.Frame(main_content, bg=SURF, width=px(152), height=px(270))
                 poster_box.pack_propagate(False)
                 poster_box.pack(side="left", anchor="n")
                 try:
-                    from PIL import Image, ImageOps, ImageTk
+                    from PIL import Image, ImageOps
 
                     with Image.open(clip["poster"]) as opened:
                         preview = ImageOps.fit(
@@ -2103,7 +1468,7 @@ def _run_window(restore=None):
                             method=Image.Resampling.LANCZOS,
                             centering=(0.5, 0.5),
                         )
-                    photo = ImageTk.PhotoImage(preview)
+                    photo = ui.shapes.rounded(preview, px(10))
                     poster_box.image = photo
                     tk.Label(
                         poster_box, image=photo, bg=SURF, borderwidth=0, highlightthickness=0
@@ -2119,23 +1484,19 @@ def _run_window(restore=None):
                 # No clip title here: the Community Post panel gets the space.
                 # Every card's panel has the same fixed height; a post that
                 # does not fit is shortened (see ``_set_card_post``).
-                post_panel = tk.Frame(
-                    details,
-                    bg=SURF2,
-                    highlightbackground=T["card_border"],
-                    highlightthickness=1,
-                    height=px(CARD_POST_PANEL_HEIGHT),
+                post_panel = ttk.Frame(
+                    details, style="Inset.TFrame", height=px(CARD_POST_PANEL_HEIGHT)
                 )
                 post_panel.pack_propagate(False)
                 post_panel.pack(fill="x")
                 tk.Label(
                     post_panel,
-                    text="COMMUNITY POST",
+                    text="Community post",
                     bg=SURF2,
-                    fg=ACCENT_H,
-                    font=(SEMI, 8),
+                    fg=T["highlight_fg"],
+                    font=(SEMI, 9),
                     anchor="w",
-                ).pack(fill="x", padx=px(10), pady=(px(8), px(3)))
+                ).pack(fill="x", padx=px(12), pady=(px(9), px(3)))
                 post_label = tk.Label(
                     post_panel,
                     bg=SURF2,
@@ -2144,7 +1505,7 @@ def _run_window(restore=None):
                     justify="left",
                     anchor="nw",
                 )
-                post_label.pack(fill="x", padx=px(10), pady=(0, px(9)))
+                post_label.pack(fill="x", padx=px(12), pady=(0, px(9)))
                 self._set_card_post(
                     post_label,
                     card_post_preview(clip["post_text"])
@@ -2159,15 +1520,13 @@ def _run_window(restore=None):
                     full_text=clean_post_text(clip["post_text"]) or None,
                 )
 
-                tk.Frame(details, bg=T["line"], height=1).pack(fill="x", pady=(px(10), px(7)))
-                actions = tk.Frame(details, bg=SURF)
-                actions.pack(fill="x")
+                # Under the picture and the text, across the whole card.
+                actions = tk.Frame(outer, bg=SURF)
+                actions.pack(fill="x", padx=px(13), pady=(px(9), px(11)))
                 action_buttons = []
 
-                def add_action(icon, label, tooltip, command, accent=ACCENT):
-                    action = IconAction(
-                        actions, icon, label, tooltip, command, accent, parent_bg=SURF
-                    )
+                def add_action(icon, label, tooltip, command):
+                    action = IconAction(actions, icon, label, tooltip, command)
                     action_buttons.append(action)
                     return action
 
@@ -2188,11 +1547,10 @@ def _run_window(restore=None):
                 # Four buttons for the way a clip is finished; the rest is in the
                 # "More" menu (2.9.55).
                 add_action(
-                    "preview",
+                    "edit",
                     "Edit",
                     "Watch, trim and edit captions in one window",
                     lambda c=clip, w=win: self._open_clip_editor(c, w),
-                    "#70D4E5",
                 )
                 # Cover and post text in one click, for a clip the user has
                 # decided to publish (2.9.7). Asks for optional cover text once.
@@ -2201,7 +1559,6 @@ def _run_window(restore=None):
                     "Prepare post",
                     "Make this clip's cover and post text together",
                     lambda: None,
-                    "#6EE7B7",
                 )
                 publish_button = add_action(
                     "publish",
@@ -2210,7 +1567,6 @@ def _run_window(restore=None):
                     if clip.get("instagram_permalink") or clip.get("instagram_media_id")
                     else "Publish to Instagram as a Reel",
                     lambda: None,
-                    "#F9A8D4",
                 )
                 publish_button.set_command(
                     lambda c=clip, b=publish_button, w=win, a=change_activity: self._publish_clip(
@@ -2218,11 +1574,10 @@ def _run_window(restore=None):
                     )
                 )
                 more_button = add_action(
-                    "edit",
+                    "",
                     "More  ▾",
                     "Cover, post text, transcript, folder and delete",
                     lambda: None,
-                    "#FCD38A",
                 )
 
                 cover_button = MenuAction("Make cover only…")
@@ -2306,7 +1661,7 @@ def _run_window(restore=None):
             def relayout_clip_cards(_event=None):
                 available_width = max(px(320), canvas.winfo_width())
                 min_card_width = px(430)
-                gutter = px(10)
+                gutter = px(14)
                 columns = max(
                     1,
                     min(
@@ -2348,18 +1703,18 @@ def _run_window(restore=None):
                     layout_actions,
                 ) in enumerate(card_entries):
                     row, col = divmod(card_index, columns)
-                    detail_width = card_width - px(152 + 14 + 28)
+                    detail_width = card_width - px(152 + 14 + 32)
                     widest = max(button.requested_width for button in action_buttons)
-                    action_columns = 4 if detail_width >= 4 * (widest + px(6)) else 2
+                    action_columns = 4 if card_width - px(28) >= 4 * (widest + px(6)) else 2
                     card.configure(width=card_width)
                     card_padx = (
                         (side_margin, side_margin) if side_margin is not None else (0, gutter)
                     )
-                    card.grid(row=row, column=col, sticky="nsew", padx=card_padx, pady=px(8))
+                    card.grid(row=row, column=col, sticky="nsew", padx=card_padx, pady=(0, gutter))
                     layout_actions(action_columns)
-                    # Panel padding (2 x 10) plus border and a little slack, so
+                    # Panel padding (2 x 12) plus border and a little slack, so
                     # wrapped lines never run past the panel's right edge.
-                    post_label.configure(wraplength=max(px(175), detail_width - px(28)))
+                    post_label.configure(wraplength=max(px(175), detail_width - px(30)))
                     self._fit_card_post(post_label)
 
             canvas.bind("<Configure>", relayout_clip_cards, add="+")
@@ -2573,6 +1928,7 @@ def _run_window(restore=None):
                     "Instagram is not connected yet.\n\nThe first time takes about 10 minutes "
                     "and needs an Instagram Business or Creator account.\n\nOpen Setup now?",
                 ):
+                    self.setup_view.open_tab("general")
                     self._select_workspace(self.setup_page)
                 return
             caption = clean_post_text(clip.get("post_text", ""))
@@ -2694,7 +2050,8 @@ def _run_window(restore=None):
                 bg=SURF,
                 fg=FG,
                 insertbackground=FG,
-                selectbackground=ACCENT_P,
+                selectbackground=ACCENT,
+                selectforeground=T["on_accent"],
                 relief="flat",
                 padx=px(10),
                 pady=px(8),
@@ -2709,7 +2066,7 @@ def _run_window(restore=None):
                 editor_box,
                 orient="vertical",
                 command=editor.yview,
-                style="Dark.Vertical.TScrollbar",
+                style="Card.Vertical.TScrollbar",
             )
             editor.configure(yscrollcommand=editor_scroll.set)
             editor_scroll.pack(side="right", fill="y")
@@ -2728,7 +2085,7 @@ def _run_window(restore=None):
                 editor_box.destroy()
                 error_label.destroy()
                 controls.destroy()
-                post_label.pack(fill="x", padx=px(10), pady=(0, px(9)))
+                post_label.pack(fill="x", padx=px(12), pady=(0, px(9)))
 
             def save():
                 try:
@@ -2828,7 +2185,7 @@ def _run_window(restore=None):
                     return False
                 # Use a fresh Tk image handle on every reload so regenerated
                 # cover files never leave an older thumbnail in the gallery.
-                from PIL import Image, ImageOps, ImageTk
+                from PIL import Image, ImageOps
 
                 with Image.open(cover_path) as opened:
                     preview = ImageOps.fit(
@@ -2837,11 +2194,11 @@ def _run_window(restore=None):
                         method=Image.Resampling.LANCZOS,
                         centering=(0.5, 0.5),
                     )
-                photo = ImageTk.PhotoImage(preview, name=f"mwn_cover_{time.time_ns()}")
+                photo = ui.shapes.rounded(preview, px(10))
                 for child in poster_box.winfo_children():
                     child.destroy()
                 label = tk.Label(
-                    poster_box, image=photo, bg=T["poster_bg"], borderwidth=0, highlightthickness=0
+                    poster_box, image=photo, bg=SURF, borderwidth=0, highlightthickness=0
                 )
                 label.image = photo
                 label.pack(fill="both", expand=True)
@@ -2905,7 +2262,7 @@ def _run_window(restore=None):
             body = tk.Frame(d, bg=SURF, padx=px(26), pady=px(22))
             body.pack()
             tk.Label(
-                body, text="COVER TEXT (OPTIONAL)", bg=SURF, fg=ACCENT_H, font=(SEMI, 8), anchor="w"
+                body, text="Cover text (optional)", bg=SURF, fg=FG, font=(SEMI, 13), anchor="w"
             ).pack(fill="x")
             tk.Label(
                 body,
@@ -2929,29 +2286,14 @@ def _run_window(restore=None):
                 ),
                 bg=SURF,
                 fg=MUTED,
-                font=(SANS, 9),
+                font=(SANS, 10),
                 justify="left",
-                wraplength=px(380),
+                wraplength=px(400),
                 anchor="w",
-            ).pack(fill="x", pady=(px(4), px(10)))
+            ).pack(fill="x", pady=(px(6), px(14)))
             text_var = tk.StringVar(value=previous_text)
-            entry_frame = tk.Frame(body, bg=SURF2, highlightbackground=BORDER, highlightthickness=1)
+            entry_frame, entry = ui.field(body, size=11, textvariable=text_var, width=44)
             entry_frame.pack(fill="x")
-            entry = tk.Entry(
-                entry_frame,
-                textvariable=text_var,
-                width=40,
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                font=(SANS, 11),
-                selectbackground=ACCENT,
-                selectforeground=T["on_accent"],
-            )
-            entry.pack(fill="x", padx=px(10), pady=px(8))
             buttons = tk.Frame(body, bg=SURF)
             buttons.pack(fill="x", pady=(px(18), 0))
 
@@ -2971,7 +2313,7 @@ def _run_window(restore=None):
                 if also_post:
                     also_post()
 
-            Btn(buttons, "Cancel", d.destroy, "secondary", padx=14, height=34, parent_bg=SURF).pack(
+            Btn(buttons, "Cancel", d.destroy, "secondary", padx=16, height=36, parent_bg=SURF).pack(
                 side="right", padx=(px(6), 0)
             )
             Btn(
@@ -2979,20 +2321,13 @@ def _run_window(restore=None):
                 "Create cover + post" if also_post else "Create cover",
                 create,
                 "primary",
-                padx=16,
-                height=34,
+                padx=18,
+                height=36,
                 parent_bg=SURF,
             ).pack(side="right")
-            d.update_idletasks()
-            x = parent.winfo_rootx() + (parent.winfo_width() - d.winfo_reqwidth()) // 2
-            y = parent.winfo_rooty() + (parent.winfo_height() - d.winfo_reqheight()) // 2
-            d.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-            d.deiconify()
-            dark_titlebar(d, SURF)
             d.bind("<Return>", create)
             d.bind("<Escape>", lambda e: d.destroy())
-            d.grab_set()
-            entry.focus_set()
+            ui.show_dialog(d, parent, entry)
             entry.select_range(0, "end")
 
         def _regenerate_reel_cover(
@@ -3114,10 +2449,11 @@ def _run_window(restore=None):
             name = str(project_title or "").strip()
             if not name:
                 return
-            font = tkfont.Font(family=SANS, size=13)
+            font = tkfont.Font(family=SANS, size=12)
             label = tk.Label(title_row, bg=BG, fg=MUTED, font=font, anchor="w")
             label.pack(side="left", padx=(px(16), 0), pady=(px(4), 0))
-            tooltip_state = {"window": None}
+            label.full_name_hidden = False
+            ui.tooltip(label, lambda: name if label.full_name_hidden else "")
 
             def fit(_event=None):
                 if not label.winfo_exists():
@@ -3130,32 +2466,6 @@ def _run_window(restore=None):
                     text = text.rstrip() + "…" if text else ""
                 label.configure(text=text)
                 label.full_name_hidden = text != name
-
-            def show_full(_event=None):
-                if not getattr(label, "full_name_hidden", False) or tooltip_state["window"]:
-                    return
-                tip = tk.Toplevel(self)
-                tip.overrideredirect(True)
-                tk.Label(
-                    tip,
-                    text=name,
-                    bg=SURF,
-                    fg=FG,
-                    font=(SANS, 10),
-                    padx=px(10),
-                    pady=px(6),
-                    highlightthickness=1,
-                    highlightbackground=BORDER,
-                ).pack()
-                tip.geometry(
-                    f"+{label.winfo_rootx()}+{label.winfo_rooty() + label.winfo_height() + px(4)}"
-                )
-                tooltip_state["window"] = tip
-
-            def hide_full(_event=None):
-                tip, tooltip_state["window"] = tooltip_state["window"], None
-                if tip is not None:
-                    tip.destroy()
 
             pending = {"id": None}
 
@@ -3175,8 +2485,6 @@ def _run_window(restore=None):
 
             title_group.bind("<Configure>", schedule_fit, add="+")
             title_row.bind("<Configure>", schedule_fit, add="+")
-            label.bind("<Enter>", show_full, add="+")
-            label.bind("<Leave>", hide_full, add="+")
             schedule_fit()
 
         # ---------- community post panel ----------
@@ -3220,23 +2528,20 @@ def _run_window(restore=None):
                 if not getattr(label, "shortened", False) or not label.winfo_exists():
                     return
                 dismiss()
-                tip = tk.Toplevel(self)
-                tip.overrideredirect(True)
-                tip.configure(bg=BORDER)
-                state["window"] = tip
-                panel = tk.Frame(tip, bg=SURF, highlightthickness=1, highlightbackground=BORDER)
-                panel.pack(fill="both", expand=True, padx=1, pady=1)
+                state["window"] = tip = ui.popup(self)
+                panel = tip.inside
                 tk.Label(
-                    panel, text="Full post text", bg=SURF, fg=FG, font=(SEMI, 9), anchor="w"
+                    panel, text="Full post text", bg=T["tip_bg"], fg=FG, font=(SEMI, 9), anchor="w"
                 ).pack(fill="x", padx=px(10), pady=(px(8), px(5)))
                 box = tk.Text(
                     panel,
                     width=56,
                     height=12,
                     wrap="word",
-                    bg=SURF2,
+                    bg=T["tip_bg"],
                     fg=FG,
                     relief="flat",
+                    highlightthickness=0,
                     padx=px(9),
                     pady=px(8),
                     font=(SANS, 10),
@@ -3249,11 +2554,7 @@ def _run_window(restore=None):
                 width, height = px(520), px(300)
                 x = label.winfo_rootx()
                 y = label.winfo_rooty() + label.winfo_height() + px(4)
-                screen_width, screen_height = tip.winfo_screenwidth(), tip.winfo_screenheight()
-                x = max(px(6), min(x, screen_width - width - px(6)))
-                if y + height > screen_height - px(6):
-                    y = max(px(6), label.winfo_rooty() - height - px(4))
-                tip.geometry(f"{width}x{height}+{x}+{y}")
+                ui.show_popup(tip, x, y, label.winfo_rooty() - px(4), width, height)
 
             def on_enter(_event=None):
                 cancel("close_after")
@@ -3281,9 +2582,8 @@ def _run_window(restore=None):
             header = panel.winfo_children()[0]
             available = (
                 px(CARD_POST_PANEL_HEIGHT)
-                - 2  # panel border
                 - header.winfo_reqheight()
-                - px(8 + 3)  # header padding
+                - px(9 + 3)  # header padding
                 - px(9)  # padding under the post
             )
             label.configure(text=full)
@@ -3320,27 +2620,7 @@ def _run_window(restore=None):
 
         def _popup_menu(self, anchor, items):
             """Open a menu under ``anchor``: (label, command) pairs, or None for a line."""
-            if self.open_menu is not None:
-                self.open_menu.destroy()
-            menu = self.open_menu = tk.Menu(
-                self,
-                tearoff=0,
-                bg=SURF,
-                fg=FG,
-                activebackground=ACCENT,
-                activeforeground=T["on_accent"],
-                disabledforeground=DIM,
-                font=(SANS, 10),
-            )
-            for item in items:
-                if item is None:
-                    menu.add_separator()
-                    continue
-                label, command = item
-                menu.add_command(
-                    label=label, command=command, state="normal" if command else "disabled"
-                )
-            menu.tk_popup(anchor.winfo_rootx(), anchor.winfo_rooty() + anchor.winfo_height())
+            ui.menu(anchor, items)
 
         def _transcript_menu_button(self, parent, project_dir):
             """Header button listing the project's Whisper transcript files."""
@@ -3400,13 +2680,6 @@ def _run_window(restore=None):
                     "warn",
                 )
                 return
-            if self.whisper_jobs:
-                self._alert(
-                    "A clip is being transcribed again in the clip editor. Wait for it to "
-                    "finish, then try again.",
-                    "warn",
-                )
-                return
             try:
                 manifest = json.loads((project_dir / "project.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -3421,7 +2694,8 @@ def _run_window(restore=None):
             options = (
                 "Options (change them on the Create page):\n"
                 f"• Longer clips (up to {LONG_CLIP_SECONDS} sec): {on_off(longer)}\n"
-                f"• Random caption styles: {on_off(random_caption_styles_enabled())}"
+                f"• Random caption styles: {on_off(random_caption_styles_enabled())}\n"
+                f"• Add a nasheed from your library: {on_off(auto_nasheed_enabled())}"
             )
             if redo:
                 message = (
@@ -3477,32 +2751,30 @@ def _run_window(restore=None):
             self.notebook.tab(self.clips_page, text=f"  {STUDIO_NAME}  ")
             head, title_row = section_header(
                 win,
-                STUDIO_BREADCRUMB,
                 "Finding more clips" if redo else "Creating clips",
                 str(manifest.get("title") or project_dir.name),
             )
             Btn(head, "Cancel", self._cancel, "secondary", height=36, parent_bg=BG).pack(
                 side="right"
             )
-            self._finish_studio_header(title_row, str(manifest.get("title") or project_dir.name))
-            tk.Frame(win, bg=T["line"], height=1).pack(fill="x")
-            panel = tk.Frame(win, bg=SURF, highlightthickness=1, highlightbackground=T["line"])
-            panel.pack(fill="x", padx=px(26), pady=px(18))
+            self._finish_studio_header(title_row, "")
+            outer, panel = card(win, pad_y=4)
+            outer.pack(fill="x", padx=px(26), pady=px(4))
             status = tk.StringVar(value="Starting clip creation…")
             tk.Label(
                 panel,
                 textvariable=status,
                 bg=SURF,
                 fg=FG,
-                font=(SANS, 10),
+                font=(SEMI, 11),
                 anchor="w",
                 justify="left",
                 wraplength=px(900),
-            ).pack(fill="x", padx=px(18), pady=(px(16), px(8)))
+            ).pack(fill="x", pady=(px(14), px(10)))
             bar = ttk.Progressbar(
-                panel, mode="determinate", maximum=100, style="Dark.Horizontal.TProgressbar"
+                panel, mode="determinate", maximum=100, style="Card.Horizontal.TProgressbar"
             )
-            bar.pack(fill="x", padx=px(18), pady=(0, px(10)))
+            bar.pack(fill="x", pady=(0, px(12)))
             tk.Label(
                 panel,
                 text=(
@@ -3515,7 +2787,7 @@ def _run_window(restore=None):
                 anchor="w",
                 justify="left",
                 wraplength=px(900),
-            ).pack(fill="x", padx=px(18), pady=(0, px(16)))
+            ).pack(fill="x", pady=(0, px(14)))
             self.clip_job_view = {"frame": win, "status": status, "bar": bar}
 
         def _update_clip_job_view(self, status=None, bar=None):
@@ -3598,84 +2870,83 @@ def _run_window(restore=None):
                 return
             projects = self._saved_projects()
             current = str(Path(current_dir)) if current_dir else ""
-            popup = tk.Toplevel(self)
-            popup.overrideredirect(True)
+            popup = ui.popup(self)
             popup.transient(self)
-            popup.configure(bg=BORDER)
             self.project_switcher = popup
-            box = tk.Frame(popup, bg=SURF)
-            box.pack(fill="both", expand=True, padx=1, pady=1)
+            box = tk.Frame(popup.inside, bg=SURF)
+            box.pack(fill="both", expand=True)
             query = tk.StringVar()
             search_row = tk.Frame(box, bg=SURF)
             search_row.pack(fill="x", padx=px(10), pady=(px(10), px(6)))
-            tk.Label(search_row, text="Search", bg=SURF, fg=MUTED, font=(SEMI, 8)).pack(
+            tk.Label(search_row, text="Search", bg=SURF, fg=MUTED, font=(SEMI, 9)).pack(
                 anchor="w", pady=(0, px(3))
             )
-            entry = tk.Entry(
-                search_row,
-                textvariable=query,
-                bg=SURF2,
-                fg=FG,
-                insertbackground=FG,
-                relief="flat",
-                font=(SANS, 10),
-                highlightthickness=1,
-                highlightbackground=BORDER,
-                highlightcolor=ACCENT,
-            )
-            entry.pack(fill="x", ipady=px(5))
+            search, entry = ui.field(search_row, pad=7, textvariable=query)
+            search.pack(fill="x")
             list_row = tk.Frame(box, bg=SURF)
             list_row.pack(fill="both", expand=True, padx=px(10), pady=(0, px(6)))
-            listbox = tk.Listbox(
+            width = px(720)
+            info_width = px(240)
+            listing = ttk.Treeview(
                 list_row,
-                bg=SURF,
-                fg=FG,
-                selectbackground=ACCENT,
-                selectforeground=T["on_accent"],
-                activestyle="none",
-                relief="flat",
-                highlightthickness=0,
-                borderwidth=0,
-                font=(SANS, 10),
-                height=12,
-                exportselection=False,
+                style="Pick.Treeview",
+                columns=("info",),
+                show="tree",
+                selectmode="browse",
+                height=min(12, max(4, len(projects))),
             )
+            listing.column("#0", width=width - info_width - px(46), stretch=True)
+            listing.column("info", width=info_width, stretch=False, anchor="e")
+            listing.tag_configure("open", foreground=MUTED)
+            name_font = tkfont.Font(family=SANS, size=10)
+
+            def shortened(text, room=width - info_width - px(74)):
+                if name_font.measure(text) <= room:
+                    return text
+                while text and name_font.measure(text + "…") > room:
+                    text = text[:-1]
+                return text.rstrip() + "…"
+
             scrollbar = ttk.Scrollbar(
                 list_row,
                 orient="vertical",
-                command=listbox.yview,
-                style="Dark.Vertical.TScrollbar",
+                command=listing.yview,
+                style="Card.Vertical.TScrollbar",
             )
-            listbox.configure(yscrollcommand=scrollbar.set)
-            listbox.pack(side="left", fill="both", expand=True)
+            listing.configure(yscrollcommand=scrollbar.set)
+            listing.pack(side="left", fill="both", expand=True)
             scrollbar.pack(side="right", fill="y")
             hint = tk.Label(
                 box,
                 text="",
                 bg=SURF,
                 fg=MUTED,
-                font=(SANS, 8),
+                font=(SANS, 9),
                 anchor="w",
             )
             hint.pack(fill="x", padx=px(10), pady=(0, px(8)))
             shown = []
 
+            def choose(index):
+                listing.selection_set(str(index))
+                listing.see(str(index))
+
             def refresh(*_args):
                 shown[:] = filter_projects(projects, query.get())
-                listbox.delete(0, "end")
-                for project in shown:
+                listing.delete(*listing.get_children())
+                for number, project in enumerate(shown):
                     is_current = str(Path(project["_dir"])) == current
                     label = str(project.get("title") or Path(project["_dir"]).name)
-                    listbox.insert(
+                    listing.insert(
+                        "",
                         "end",
-                        f"{label}   —   {project_summary(project)}"
-                        + ("   (open)" if is_current else ""),
+                        iid=str(number),
+                        text=shortened(label),
+                        values=(("Open now  ·  " if is_current else "") + project_summary(project),),
+                        tags=("open",) if is_current else (),
                     )
-                    if is_current:
-                        listbox.itemconfigure("end", fg=MUTED)
                 if shown:
-                    listbox.selection_set(0)
-                    listbox.see(0)
+                    choose(0)
                 hint.configure(
                     text=(
                         f"{len(shown)} of {len(projects)} projects  ·  ↑↓ to choose, "
@@ -3688,19 +2959,16 @@ def _run_window(restore=None):
             def move(step):
                 if not shown:
                     return "break"
-                selected = listbox.curselection()
-                index = (selected[0] if selected else -1) + step
-                index = max(0, min(len(shown) - 1, index))
-                listbox.selection_clear(0, "end")
-                listbox.selection_set(index)
-                listbox.see(index)
+                selected = listing.selection()
+                index = (int(selected[0]) if selected else -1) + step
+                choose(max(0, min(len(shown) - 1, index)))
                 return "break"
 
             def open_selected(_event=None):
-                selected = listbox.curselection()
+                selected = listing.selection()
                 if not shown or not selected:
                     return "break"
-                target = shown[selected[0]]["_dir"]
+                target = shown[int(selected[0])]["_dir"]
                 self._close_project_switcher()
                 if str(Path(target)) != current:
                     self._open_project({"_dir": target})
@@ -3719,20 +2987,28 @@ def _run_window(restore=None):
             entry.bind("<Next>", lambda _e: move(10))
             entry.bind("<Prior>", lambda _e: move(-10))
             entry.bind("<Return>", open_selected)
-            listbox.bind("<Return>", open_selected)
-            listbox.bind("<Double-Button-1>", open_selected)
-            listbox.bind("<ButtonRelease-1>", open_selected)
+            listing.bind("<Return>", open_selected)
+
+            def clicked(event):
+                if listing.identify_row(event.y):  # not the empty space below
+                    open_selected()
+
+            def under_mouse(event):
+                row = listing.identify_row(event.y)
+                if row and row not in listing.selection():
+                    listing.selection_set(row)
+
+            listing.bind("<ButtonRelease-1>", clicked)
+            listing.bind("<Motion>", under_mouse)
             popup.bind("<Escape>", lambda _e: self._close_project_switcher())
             # Clicking anywhere else (or switching windows) closes it.
             popup.bind("<FocusOut>", lambda _e: popup.after(80, close_if_outside))
             refresh()
 
-            width = px(560)
-            popup.update_idletasks()
             x = anchor.winfo_rootx() + anchor.winfo_width() - width
             x = max(self.winfo_rootx() + px(8), x)
-            y = anchor.winfo_rooty() + anchor.winfo_height() + px(4)
-            popup.geometry(f"{width}x{popup.winfo_reqheight()}+{x}+{y}")
+            y = anchor.winfo_rooty()
+            ui.show_popup(popup, x, y + anchor.winfo_height() + px(4), y - px(4), width)
             popup.lift()
             entry.focus_force()
 
@@ -3755,9 +3031,8 @@ def _run_window(restore=None):
                 )
             head, _ = section_header(
                 view,
-                "MWN  /  LIBRARY",
                 "Saved projects",
-                f"{len(projects)} projects · stored on this PC",
+                f"{len(projects)} project{'' if len(projects) == 1 else 's'} · stored on this PC",
             )
             Btn(
                 head,
@@ -3768,7 +3043,7 @@ def _run_window(restore=None):
                 parent_bg=BG,
             ).pack(side="right")
             list_shell = tk.Frame(view, bg=BG)
-            list_shell.pack(fill="both", expand=True, padx=px(26), pady=(0, px(24)))
+            list_shell.pack(fill="both", expand=True, padx=(px(26), px(10)), pady=(px(4), px(10)))
             if projects:
                 canvas = tk.Canvas(list_shell, bg=BG, highlightthickness=0)
                 scrollbar = ttk.Scrollbar(
@@ -3853,13 +3128,8 @@ def _run_window(restore=None):
                 area = tk.Frame(list_shell, bg=BG)
                 area.pack(fill="both", expand=True)
             if not projects:
-                empty = tk.Frame(
-                    area,
-                    bg=SURF,
-                    highlightthickness=1,
-                    highlightbackground=T["line"],
-                )
-                empty.pack(fill="x", pady=px(4))
+                empty = ttk.Frame(area, style="Card.TFrame")
+                empty.pack(fill="x", padx=(0, px(16)), pady=px(4))
                 tk.Label(
                     empty,
                     text="Your library is ready",
@@ -3879,16 +3149,19 @@ def _run_window(restore=None):
                 if select:
                     self.notebook.select(self.projects_page)
                 return
+            pictures = []
             for project in projects:
-                row = tk.Frame(
-                    area,
-                    bg=SURF,
-                    highlightbackground=T["line"],
-                    highlightthickness=1,
+                row = ttk.Frame(area, style="Card.TFrame", cursor="hand2")
+                row.pack(fill="x", padx=(0, px(8)), pady=(0, px(10)))
+                blank = ui.shapes.blank(
+                    (px(44), px(60)), px(8), SURF2, controls.ICONS / "transcript.png", px(20), DIM
                 )
-                row.pack(fill="x", pady=(0, px(10)))
+                picture = tk.Label(row, image=blank, bg=SURF, bd=0)
+                picture.image = blank
+                picture.pack(side="left", padx=(px(14), 0), pady=px(10))
+                pictures.append((picture, project))
                 details = tk.Frame(row, bg=SURF)
-                details.pack(side="left", fill="x", expand=True, padx=px(16), pady=px(14))
+                details.pack(side="left", fill="x", expand=True, padx=px(14), pady=px(12))
                 project_title = str(project.get("title", "Video"))
                 title_label = tk.Label(
                     details,
@@ -3898,47 +3171,84 @@ def _run_window(restore=None):
                     font=(SEMI, 11),
                     anchor="w",
                     justify="left",
-                    cursor="hand2",
                 )
                 title_label.pack(anchor="w")
-                title_label.bind("<Button-1>", lambda _event, p=project: self._open_project(p))
-                tk.Label(
+                summary_label = tk.Label(
                     details,
                     text=project_summary(project),
                     bg=SURF,
                     fg=MUTED,
                     font=(SANS, 9),
-                ).pack(anchor="w", pady=(px(4), 0))
-                actions = tk.Frame(row, bg=SURF)
-                actions.pack(side="right", padx=px(12), pady=px(10))
+                )
+                summary_label.pack(anchor="w", pady=(px(3), 0))
+                for part in (row, picture, details, title_label, summary_label):
+                    part.bind("<Button-1>", lambda _event, p=project: self._open_project(p))
+                row.bind("<Enter>", lambda _event, row=row: row.state(["active"]))
+                row.bind("<Leave>", lambda _event, row=row: row.state(["!active"]))
+                actions = tk.Frame(row, bg=SURF, cursor="arrow")
+                actions.pack(side="right", padx=px(14), pady=px(10), before=details)
                 Btn(
                     actions,
                     "Open clips" if project.get("clips") else "Open",
                     lambda p=project: self._open_project(p),
-                    "primary",
+                    "soft",
+                    padx=16,
                     height=34,
-                ).pack(side="left", padx=(0, px(7)))
-                tk.Button(
+                ).pack(side="left", padx=(0, px(6)))
+                Btn(
                     actions,
-                    text="Delete",
-                    command=lambda p=Path(project["_dir"]), w=view: self._delete_project(p, w),
-                    bg=SURF,
-                    fg=T["danger_fg"],
-                    activebackground=T["danger_bg_active"],
-                    activeforeground=T["danger_fg_active"],
-                    relief="flat",
-                    bd=0,
-                    highlightthickness=1,
-                    highlightbackground=T["danger_border"],
-                    padx=px(12),
-                    pady=px(8),
-                    cursor="hand2",
-                    font=(SEMI, 9),
+                    "Delete",
+                    lambda p=Path(project["_dir"]), w=view: self._delete_project(p, w),
+                    "danger",
+                    padx=12,
+                    height=34,
                 ).pack(side="left")
+            self._load_project_pictures(pictures)
             if projects:
                 attach_project_wheel(area)
             if select:
                 self.notebook.select(self.projects_page)
+
+        def _load_project_pictures(self, wanted):
+            """Fill the Projects page's small pictures (each project's first clip)
+            without holding up the window; the ones already made are kept."""
+            made = self.project_pictures
+            size, waiting = (px(44), px(60)), []
+            for label, project in wanted:
+                clips = project.get("clips") or [{}]
+                # Projects made before the app moved name its old folder.
+                saved = str(clips[0].get("poster") or "")
+                old = clips[0].get("project_dir") or project.get("project_dir") or project["_dir"]
+                path = Path(_rebase_project_path(saved, old, project["_dir"]) or "")
+                if not path.suffix:
+                    continue
+                if path in made:
+                    label.configure(image=made[path])
+                else:
+                    waiting.append((label, path))
+
+            def show(label, path, picture):
+                made[path] = ui.shapes.rounded(picture, px(8))
+                if label.winfo_exists():
+                    label.configure(image=made[path])
+
+            def work():
+                from PIL import Image, ImageOps
+
+                for label, path in waiting:
+                    try:
+                        with Image.open(path) as opened:
+                            picture = ImageOps.fit(
+                                opened.convert("RGB"), size, Image.Resampling.LANCZOS
+                            )
+                    except (OSError, ValueError):
+                        continue  # the plain box stays
+                    self.q.put(
+                        ("ui_call", lambda a=label, b=path, c=picture: show(a, b, c))
+                    )
+
+            if waiting:
+                threading.Thread(target=work, daemon=True).start()
 
         def _open_project(self, project, select=True):
             current_dir = Path(project.get("_dir") or PROJECTS_DIR)
@@ -4041,7 +3351,14 @@ def _run_window(restore=None):
             if not messagebox.askyesno(APP_NAME, f"Delete this saved clip?\n\n{path.name}"):
                 return
             project_dir = Path(clip.get("project_dir", path.parent))
-            for candidate in (path, Path(clip.get("poster", "")), Path(clip.get("srt", ""))):
+            from .audio_mix import speech_path
+
+            for candidate in (
+                path,
+                Path(clip.get("poster", "")),
+                Path(clip.get("srt", "")),
+                speech_path(path),
+            ):
                 try:
                     if candidate and candidate.exists() and candidate.is_file():
                         candidate.unlink()
@@ -4068,62 +3385,13 @@ def _run_window(restore=None):
             else:
                 self._show_clips({"clips": [], "errors": [], "project_dir": str(project_dir)})
 
-        def _retranscribe_clip_srt(self, clip, progress_cb, splitting_cb=None):
-            """Transcribe a clip again with Whisper; returns ``(srt_text, review)``.
-
-            Runs on a worker thread. The caller has already added one to
-            ``whisper_jobs`` (on the UI thread, so a clip job cannot start in
-            between); it is released here as soon as Whisper is done.
-            """
-            try:
-                if clip.get("segments"):
-                    # A stitched clip: transcribe the rendered clip itself,
-                    # which holds only the kept parts on the timeline its
-                    # captions use (2.9.0).
-                    from .clip_engine import clip_output_duration
-
-                    fresh_srt = transcribe_clip_window(
-                        clip["path"],
-                        0.0,
-                        clip_output_duration(clip),
-                        clip.get("language"),
-                        progress_cb,
-                    )
-                else:
-                    fresh_srt = transcribe_clip_window(
-                        clip["source_video"],
-                        clip["start"],
-                        clip["end"],
-                        clip.get("language"),
-                        progress_cb,
-                    )
-            finally:
-                # transcribe_clip_window has released Whisper.
-                with self.whisper_lock:
-                    self.whisper_jobs -= 1
-            if splitting_cb:
-                splitting_cb()
-            from .clip_engine import optimize_caption_srt
-
-            # Splits to 7 words and flags Arabic/religious wording; no AI
-            # cleanup (removed in 2.8.20).
-            optimized, review = optimize_caption_srt(fresh_srt)
-            if clip.get("context_label") and clip.get("context_pronoun"):
-                from .clip_context import annotate_pronoun
-
-                # Keep "He [the Prophet ﷺ] …" from clip creation.
-                optimized = annotate_pronoun(
-                    optimized, clip["context_pronoun"], clip["context_label"]
-                )[0]
-            return optimized, review
-
         def _open_clip_editor(self, clip, parent=None):
             """Video, trim and captions for one clip in one window (2.9.9).
 
             The window is a separate Qt process (Tk cannot play video with
-            sound). It sends "retranscribe" and "save" requests over a pipe;
-            this app does the work (Whisper, trimming, re-rendering) and
-            answers with progress, new captions, "done" or an error. The clip
+            sound). It sends "save" requests over a pipe; this app does the
+            work (trimming, re-rendering, mixing) and answers with progress,
+            "done" or an error. The clip
             stays open in the window after each save. It replaced the separate
             Preview & trim window and Edit captions tab in 2.9.10.
             """
@@ -4178,6 +3446,24 @@ def _run_window(restore=None):
             incoming = queue.Queue()
             send_lock = threading.Lock()
             session = {"process": process, "busy": False}
+
+            def other_nasheeds():
+                """Nasheeds the project's other clips use, so a new pick varies."""
+                try:
+                    saved = json.loads(
+                        (Path(project_dir) / "project.json").read_text(encoding="utf-8")
+                    )
+                except (OSError, ValueError):
+                    return []
+                return [
+                    item["sound"]["nasheed"]
+                    for item in saved.get("clips", [])
+                    if isinstance(item, dict)
+                    and item.get("path") != clip.get("path")
+                    and isinstance(item.get("sound"), dict)
+                    and item["sound"].get("nasheed")
+                ]
+
             self.clip_editors[key] = session
 
             def send(payload):
@@ -4187,6 +3473,17 @@ def _run_window(restore=None):
                         process.stdin.flush()
                 except (OSError, ValueError):
                     pass
+
+            from .audio_mix import about_clip
+
+            send(
+                {
+                    "type": "clip",
+                    "sound": clip.get("sound") or {},
+                    "about": about_clip(clip),
+                    "used": other_nasheeds(),
+                }
+            )
 
             def read_messages():
                 for raw in process.stdout:
@@ -4200,67 +3497,38 @@ def _run_window(restore=None):
                 if str(getattr(self, "clips_project_dir", "") or "") == project_dir:
                     self._open_project({"_dir": project_dir}, select=False)
 
-            def retranscribe():
-                if self.clip_job_project:
-                    send(
-                        {
-                            "type": "error",
-                            "message": "Clip creation is running. Re-transcribe once it has finished.",
-                        }
-                    )
-                    return
-                session["busy"] = True
-                with self.whisper_lock:
-                    self.whisper_jobs += 1
-
-                def worker():
-                    try:
-                        srt_text, review = self._retranscribe_clip_srt(
-                            clip,
-                            lambda percent, message, *_: send(
-                                {"type": "progress", "message": f"{message} ({percent:.0f}%)"}
-                            ),
-                            lambda: send(
-                                {"type": "progress", "message": "Splitting the new captions…"}
-                            ),
-                        )
-                        clip["caption_review"] = review
-                        send(
-                            {
-                                "type": "captions",
-                                "srt": srt_text,
-                                "message": "New captions are in. Review them, then press Save.",
-                            }
-                        )
-                    except Exception as exc:
-                        send({"type": "error", "message": f"Re-transcription failed: {exc}"})
-                    finally:
-                        session["busy"] = False
-
-                self._start_request(worker)
-
             def save(request):
                 session["busy"] = True
 
                 def worker():
                     try:
+                        from . import audio_mix, cuts
                         from .clip_engine import (
+                            cut_caption_srt,
+                            cut_clip,
                             rerender_clip,
-                            trim_caption_srt,
                             trim_rendered_clip,
-                            trimmed_clip,
                         )
 
-                        left = float(request.get("trim_start", 0.0))
-                        right = float(request.get("trim_end", 0.0))
-                        duration = float(request.get("duration") or right)
+                        duration = float(request.get("duration") or 0.0)
+                        ranges = cuts.clean_ranges(request.get("ranges"), duration)
+                        left, right = ranges[0][0], ranges[-1][1]
+                        sound = audio_mix.normalized(request.get("sound"))
+                        old_sound = audio_mix.normalized(clip.get("sound"))
                         edited = str(request.get("srt", ""))
                         saved_srt = srt_path.read_text(encoding="utf-8-sig", errors="replace")
                         # Decided again here from the file on disk, not trusted
                         # from the window.
                         new_style = bool(request.get("new_style", True))
                         plan = srt_edit.plan_clip_edit(
-                            saved_srt, edited, duration, left, right, new_style
+                            saved_srt,
+                            edited,
+                            duration,
+                            left,
+                            right,
+                            new_style,
+                            sound != old_sound,
+                            len(ranges) > 1,
                         )
 
                         def progress(fraction, label):
@@ -4270,25 +3538,30 @@ def _run_window(restore=None):
                         if plan["action"] == "none":
                             send({"type": "done", "srt": saved_srt, "message": "Nothing to save."})
                             return
-                        if plan["action"] == "trim":
+                        if plan["action"] == "sound":
+                            updated = dict(clip)
+                            message = "Sound saved."
+                        elif plan["action"] == "trim":
                             # Captions unchanged: cut the rendered clip (fast, same look).
-                            updated = trimmed_clip(clip, left, right)
+                            updated = cut_clip(clip, ranges)
                             trim_rendered_clip(
-                                updated, left, right, lambda f: progress(f, "Trimming clip")
+                                updated,
+                                left,
+                                right,
+                                lambda f: progress(f, "Cutting the clip"),
+                                ranges=ranges,
                             )
-                            new_srt = trim_caption_srt(saved_srt, left, right)
+                            new_srt = cut_caption_srt(saved_srt, ranges)
                             srt_path.write_text(new_srt, encoding="utf-8")
-                            message = "Trim saved."
+                            message = "Cuts saved." if len(ranges) > 1 else "Trim saved."
                         else:
                             # Edited captions, or a trim with a new caption
                             # style: render again from the source; a trim is
                             # applied in the same pass. The checkbox decides
                             # the caption look (2.9.15).
-                            updated = (
-                                trimmed_clip(clip, left, right) if plan["trimmed"] else dict(clip)
-                            )
+                            updated = cut_clip(clip, ranges) if plan["trimmed"] else dict(clip)
                             if plan["trimmed"]:
-                                edited = trim_caption_srt(edited, left, right)
+                                edited = cut_caption_srt(edited, ranges)
                             updated["caption_review"] = []
                             rerender_clip(
                                 updated["source_video"],
@@ -4317,13 +3590,33 @@ def _run_window(restore=None):
                                     else " in the same caption style."
                                 )
                             )
+                        # The picture is ready with only the speaker's sound;
+                        # the volumes and the nasheed go on last (2.9.57).
+                        warning = ""
+                        before_sound = clip.get("sound") or {}
+                        updated["sound"] = sound
+                        try:
+                            audio_mix.apply_sound(updated, lambda f: progress(f, "Mixing the sound"))
+                        except Exception as exc:
+                            if plan["action"] == "sound":
+                                raise
+                            # The edit itself is saved: keep it, say what is missing.
+                            updated["sound"] = {}
+                            warning = (
+                                " The nasheed and volumes could not be added, so the clip has "
+                                f"only the speaker's own sound: {exc}"
+                            )
+                        if updated["sound"] != before_sound and plan["action"] != "sound":
+                            message += "" if warning else " Sound saved."
                         update_saved_clip(project_dir, updated["path"], updated)
                         clip.update({k: v for k, v in updated.items() if k not in POST_COPY_FIELDS})
                         send(
                             {
                                 "type": "done",
                                 "srt": srt_path.read_text(encoding="utf-8-sig", errors="replace"),
-                                "message": message + " The clip stays open here.",
+                                "message": message + warning + " The clip stays open here.",
+                                "sound": updated.get("sound") or {},
+                                "warning": bool(warning),
                             }
                         )
                         incoming.put({"type": "_refresh"})
@@ -4341,9 +3634,7 @@ def _run_window(restore=None):
                     except queue.Empty:
                         break
                     kind = payload.get("type")
-                    if kind == "retranscribe" and not session["busy"]:
-                        retranscribe()
-                    elif kind == "save" and not session["busy"]:
+                    if kind == "save" and not session["busy"]:
                         save(payload)
                     elif kind == "_refresh":
                         refresh_gallery()
@@ -4375,7 +3666,7 @@ def _run_window(restore=None):
             self.status.set(f"Clip editor opened for {clip_path.name}.")
 
         def _alert(self, msg, kind="error"):
-            dark_dialog(self, APP_NAME, msg, kind)
+            ui.message(self, APP_NAME, msg, kind)
 
         # ---------- actions ----------
         def _paste(self):

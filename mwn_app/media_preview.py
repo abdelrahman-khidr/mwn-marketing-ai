@@ -1,13 +1,16 @@
-"""The Clip editor window: video, trim and captions for one clip (2.9.9).
+"""The Clip editor window: video, cuts, captions and sound for one clip (2.9.9).
 
 This process is intentionally separate from the Tkinter application so Qt can
 own its event loop and native Windows media backend without blocking Tk. The
-separate Preview & trim window was removed in 2.9.10.
+separate Preview & trim window was removed in 2.9.10. Rebuilt in 2.9.57 with a
+timeline (split, cut, trim) and a Sound tab (nasheed and volumes).
 """
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 # Pin the preview to Qt's timestamp-aware FFmpeg backend for consistent
@@ -16,33 +19,53 @@ os.environ["QT_MEDIA_BACKEND"] = "ffmpeg"
 
 import threading
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+    QShortcut,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSlider,
     QSplitter,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from . import srt_edit
+from . import audio_mix, nasheeds, srt_edit
 from .config import PROJECT_DIR
-from .settings import current_theme
+from .cuts import CutList
+from .editor_widgets import Timeline, clock, icon, stylesheet_icons
+from .settings import current_theme, default_nasheed_volume
 from .themes import palette, qt_stylesheet
+
+# Where the user can get nasheeds that may be used in videos.
+NASHEED_SITE = "https://aswati.co/vocals"
 
 
 class _StdinReader(QObject):
@@ -51,10 +74,32 @@ class _StdinReader(QObject):
     message = Signal(dict)
 
     def start(self):
+        self.pipe = self._private_pipe()
         threading.Thread(target=self._run, daemon=True).start()
 
+    @staticmethod
+    def _private_pipe():
+        """Move the app's pipe away from standard input (2.9.58).
+
+        On Windows, a library that loads (numpy) or a program that starts
+        (FFmpeg) looks at standard input. While this thread waits for a line
+        there, that look waits too, and the whole window froze.
+        """
+        pipe = os.fdopen(os.dup(0), encoding="utf-8", errors="replace")
+        nothing = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nothing, 0)
+        os.close(nothing)
+        if os.name == "nt":
+            import ctypes
+            import msvcrt
+
+            set_handle = ctypes.windll.kernel32.SetStdHandle
+            set_handle.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            set_handle(0xFFFFFFF6, msvcrt.get_osfhandle(0))  # STD_INPUT_HANDLE
+        return pipe
+
     def _run(self):
-        for line in sys.stdin:
+        for line in self.pipe:
             payload = srt_edit.decode_message(line)
             if payload is not None:
                 self.message.emit(payload)
@@ -73,13 +118,20 @@ class CueEdit(QPlainTextEdit):
 
 
 class ClipEditor(QMainWindow):
-    """Video, trim and caption editing for one clip in one window (2.9.9).
+    """Video, cuts, captions and sound for one clip in one window (2.9.9).
 
-    The main app does the work (Whisper re-transcription, rendering, saving)
+    The main app does the work (rendering, mixing, saving)
     and talks to this window over stdin/stdout lines (``srt_edit`` protocol):
-    this window sends "retranscribe" and "save"; the app answers with
-    "progress", "captions", "done" or "error".
+    this window sends "save"; the app answers with "progress", "done" or
+    "error". It sends "clip" once at the
+    start: the clip's saved sound, what it is about, and nasheeds used nearby.
+
+    The player always plays the speaker alone and a second player plays the
+    nasheed made ready by ``audio_mix.build_stem``, so both volumes can be
+    changed while listening.
     """
+
+    worked = Signal(str, int, object, object)
 
     def __init__(self, media_path, srt_text, title):
         super().__init__()
@@ -96,9 +148,22 @@ class ClipEditor(QMainWindow):
         # clip then plays by itself to show the new look (2.9.18).
         self._saving_new_style = False
         self._autoplay = False
-        self._seeking = False
         self._closing_ok = False
-        theme = palette(current_theme())
+        self._reset_cuts = True
+        self.cuts = CutList()
+        self.saved_sound = audio_mix.normalized({})
+        # Set by the app's first message. An app that was open during an update
+        # never sends it and would misread this window's saves.
+        self.connected = False
+        self.nasheed_id = ""
+        self.library = []
+        self.about, self.used = "", []
+        self.match_note = ""
+        self._tokens = {}
+        self._loads = 0
+        self.folder = Path(tempfile.mkdtemp(prefix="mwn-editor-"))
+        self.worked.connect(self._work_done)
+        theme = self.theme = palette(current_theme())
         self.highlight = QColor(theme["accent"])
         self.highlight.setAlpha(70)
         # Search matches: every match faint, the current one strong.
@@ -108,115 +173,236 @@ class ClipEditor(QMainWindow):
         self.current_match_color.setAlpha(200)
         self.setWindowTitle(f"Clip editor · {title}")
         self.resize(1360, 860)
-        self.setMinimumSize(980, 620)
-        self.setStyleSheet(qt_stylesheet(current_theme()))
+        self.setMinimumSize(1100, 700)
+        self.setStyleSheet(qt_stylesheet(current_theme(), stylesheet_icons(self.folder, theme)))
 
-        splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.setCentralWidget(splitter)
-
-        # ---- left: video, live caption, transport, trim
-        left = QWidget(splitter)
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(16, 14, 8, 14)
-        left_layout.setSpacing(8)
-        heading = QLabel("VIDEO & TRIM", left)
-        heading.setObjectName("section")
-        left_layout.addWidget(heading)
         self.audio = QAudioOutput(self)
-        self.audio.setVolume(0.8)
-        self.video = QVideoWidget(left)
-        self.video.setMinimumSize(300, 400)
-        self.video.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
-        self.video.setStyleSheet(f"background: {theme['video_bg']};")
-        left_layout.addWidget(self.video, 1)
-        # The caption strip under the video was removed in 2.9.12: the
-        # caption at the playhead is highlighted in the text on the right.
+        self.nasheed_audio = QAudioOutput(self)
+        self.player = QMediaPlayer(self)
+        self.nasheed_player = QMediaPlayer(self)
+        self.stem_timer = QTimer(self, singleShot=True, interval=500)
+        self.stem_timer.timeout.connect(self._prepare_nasheed)
 
-        timeline_row = QHBoxLayout()
-        self.time_label = QLabel("00:00.0 / 00:00.0", left)
-        self.timeline = QSlider(Qt.Orientation.Horizontal, left)
-        self.timeline.sliderPressed.connect(lambda: setattr(self, "_seeking", True))
-        self.timeline.sliderMoved.connect(self._show_time)
-        self.timeline.sliderReleased.connect(self._seek_from_slider)
-        timeline_row.addWidget(self.time_label)
-        timeline_row.addWidget(self.timeline, 1)
-        left_layout.addLayout(timeline_row)
+        page = QWidget(self)
+        self.setCentralWidget(page)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 14, 18, 12)
+        layout.setSpacing(12)
+        layout.addLayout(self._build_top(title))
+        splitter = QSplitter(Qt.Orientation.Horizontal, page)
+        splitter.setHandleWidth(14)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(self._build_video())
+        splitter.addWidget(self._build_side())
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([800, 540])
+        layout.addWidget(splitter, 1)
+        self.status = QLabel("Loading video…", page)
+        self.status.setObjectName("status")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self._build_shortcuts()
+
+        self.player.setAudioOutput(self.audio)
+        self.player.setVideoOutput(self.video)
+        self.nasheed_player.setAudioOutput(self.nasheed_audio)
+        self.player.positionChanged.connect(self._position_changed)
+        self.player.durationChanged.connect(self._duration_changed)
+        self.player.playbackStateChanged.connect(self._playback_changed)
+        self.player.mediaStatusChanged.connect(self._media_status_changed)
+        self.player.errorOccurred.connect(
+            lambda _error, text: self._set_status(f"Playback error: {text}", warn=True)
+        )
+        self.editor.setPlainText(srt_text)
+        self._set_volumes()
+        self._refresh_library()
+        self._load_media()
+
+        self.reader = _StdinReader()
+        self.reader.message.connect(self._on_message)
+        self.reader.start()
+
+    # ---- building the window
+    def _button(self, text="", name="", shape="", tip="", run=None):
+        button = QPushButton(text, self)
+        if name:
+            button.setObjectName(name)
+        if shape:
+            color = "on_accent" if name in ("play", "save") else "fg"
+            button.setIcon(icon(shape, self.theme[color], self.theme["disabled_fg"]))
+            button.setIconSize(QSize(18, 18))
+        if tip:
+            button.setToolTip(tip)
+        button.setAccessibleName(text or tip.split("\n")[0].split(" (")[0])
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        if run:
+            button.clicked.connect(lambda _checked=False: run())
+        return button
+
+    def _label(self, text, name=""):
+        label = QLabel(text, self)
+        if name:
+            label.setObjectName(name)
+        return label
+
+    @staticmethod
+    def _card(name="card", margins=(14, 14, 14, 14)):
+        card = QFrame()
+        card.setObjectName(name)
+        inside = QVBoxLayout(card)
+        inside.setContentsMargins(*margins)
+        inside.setSpacing(10)
+        return card, inside
+
+    def _build_top(self, title):
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addWidget(self._label(title, "title"))
+        self.length_chip = self._label("", "chip")
+        row.addWidget(self.length_chip)
+        row.addStretch(1)
+        # On (default): saving gives the captions a new random look. Off:
+        # edits and trims keep the clip's current look (2.9.15).
+        self.new_style = QCheckBox("New random caption style", self)
+        self.new_style.setChecked(True)
+        self.new_style.setToolTip(
+            "On: saving captions or cuts makes the clip again with a new random caption style.\n"
+            "Off: they keep the clip's current caption style.\n"
+            "Saving only the sound never changes the captions."
+        )
+        self.new_style.toggled.connect(self._update_save_label)
+        row.addWidget(self.new_style)
+        self.close_button = self._button("Close", run=self.close)
+        self.save_button = self._button("Save", "save", run=self._save)
+        row.addWidget(self.close_button)
+        row.addWidget(self.save_button)
+        return row
+
+    def _build_video(self):
+        card, inside = self._card()
+        self.video = QVideoWidget(card)
+        self.video.setMinimumSize(300, 240)
+        self.video.setAspectRatioMode(Qt.AspectRatioMode.KeepAspectRatio)
+        self.video.setStyleSheet(f"background: {self.theme['video_bg']};")
+        inside.addWidget(self.video, 1)
 
         transport = QHBoxLayout()
-        self.play_button = QPushButton("Play", left)
-        self.play_button.clicked.connect(self._toggle_play)
-        back = QPushButton("−2 s", left)
-        back.clicked.connect(lambda: self._nudge(-2000))
-        forward = QPushButton("+2 s", left)
-        forward.clicked.connect(lambda: self._nudge(2000))
-        transport.addWidget(self.play_button)
-        transport.addWidget(back)
-        transport.addWidget(forward)
+        transport.setSpacing(6)
+        self.time_label = self._label("00:00.0 / 00:00.0", "time")
+        self.time_label.setMinimumWidth(150)
+        transport.addWidget(self.time_label)
         transport.addStretch(1)
-        transport.addWidget(QLabel("Speed", left))
-        self.speed = QComboBox(left)
+        transport.addWidget(
+            self._button("", "icon", "back", "Back 2 seconds", lambda: self._nudge(-2.0))
+        )
+        self.play_button = self._button("", "play", "play", "Play (Space)", self._toggle_play)
+        self.play_button.setFixedSize(40, 40)
+        transport.addWidget(self.play_button)
+        transport.addWidget(
+            self._button("", "icon", "forward", "Forward 2 seconds", lambda: self._nudge(2.0))
+        )
+        transport.addStretch(1)
+        self.speed = QComboBox(self)
+        self.speed.setToolTip("Playing speed, in this window only")
+        self.speed.setAccessibleName("Playing speed")
         for rate in (0.5, 0.75, 1.0, 1.25, 1.5, 2.0):
             self.speed.addItem(f"{rate:g}×", rate)
         self.speed.setCurrentIndex(2)
-        self.speed.currentIndexChanged.connect(
-            lambda: self.player.setPlaybackRate(float(self.speed.currentData()))
-        )
+        self.speed.currentIndexChanged.connect(self._speed_changed)
         transport.addWidget(self.speed)
-        self.mute = QCheckBox("Mute", left)
-        self.mute.toggled.connect(self.audio.setMuted)
+        self.mute = self._button("", "icon", "sound", "Mute, in this window only")
+        self.mute.setCheckable(True)
+        self.mute.toggled.connect(self._mute_changed)
         transport.addWidget(self.mute)
-        left_layout.addLayout(transport)
+        inside.addLayout(transport)
 
-        trim_row = QHBoxLayout()
-        trim_row.addWidget(QLabel("Trim start", left))
-        self.trim_start = QDoubleSpinBox(left)
-        self.trim_start.setDecimals(2)
-        self.trim_start.setSuffix(" s")
-        trim_row.addWidget(self.trim_start)
-        set_start = QPushButton("At playhead", left)
-        set_start.clicked.connect(lambda: self.trim_start.setValue(self._playhead()))
-        trim_row.addWidget(set_start)
-        trim_row.addSpacing(12)
-        trim_row.addWidget(QLabel("Trim end", left))
-        self.trim_end = QDoubleSpinBox(left)
-        self.trim_end.setDecimals(2)
-        self.trim_end.setSuffix(" s")
-        trim_row.addWidget(self.trim_end)
-        set_end = QPushButton("At playhead", left)
-        set_end.clicked.connect(lambda: self.trim_end.setValue(self._playhead()))
-        trim_row.addWidget(set_end)
-        trim_row.addStretch(1)
-        left_layout.addLayout(trim_row)
-        self.trim_start.valueChanged.connect(self._update_save_label)
-        self.trim_end.valueChanged.connect(self._update_save_label)
+        self.timeline = Timeline(self.cuts, self.theme, card)
+        self.timeline.seek.connect(self._seek)
+        self.timeline.selected.connect(lambda _index: self._refresh_cut_buttons())
+        self.timeline.trim_changed.connect(self._cuts_changed)
+        inside.addWidget(self.timeline)
 
-        # ---- right: captions and their buttons
-        right = QWidget(splitter)
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(8, 14, 16, 14)
-        right_layout.setSpacing(8)
-        heading = QLabel("CAPTIONS", right)
-        heading.setObjectName("section")
-        right_layout.addWidget(heading)
-        cue_row = QHBoxLayout()
-        self.retranscribe_button = QPushButton("Re-transcribe", right)
-        self.retranscribe_button.setToolTip(
-            "Transcribe this clip again and replace the captions below."
+        tools = QHBoxLayout()
+        tools.setSpacing(6)
+        self.split_button = self._button(
+            "Split", shape="split", tip="Split the clip at the playhead (S)", run=self._split
         )
-        self.retranscribe_button.clicked.connect(self._retranscribe)
-        jump = QPushButton("Play this caption", right)
-        jump.setToolTip("Jump the video to the caption the cursor is in (or double-click it).")
-        jump.clicked.connect(lambda: self._jump_to_cue(self.editor.textCursor().position()))
-        # "Caption start/end = playhead" were removed in 2.9.12: times are
-        # edited in the text.
-        for button in (self.retranscribe_button, jump):
-            cue_row.addWidget(button)
-        cue_row.addStretch(1)
-        right_layout.addLayout(cue_row)
+        self.cut_button = self._button(
+            "Cut out", shape="cut", tip="Leave the chosen part out of the clip (Delete)",
+            run=self._toggle_part,
+        )  # fmt: skip
+        # Wide enough for both of its texts, so the row never jumps or clips.
+        self.cut_button.setMinimumWidth(104)
+        self.split_button.setMinimumWidth(84)
+        self.undo_button = self._button("", "icon", "undo", "Undo (Ctrl+Z)", self._undo)
+        self.redo_button = self._button("", "icon", "redo", "Redo (Ctrl+Y)", self._redo)
+        for button in (self.split_button, self.cut_button, self.undo_button, self.redo_button):
+            tools.addWidget(button)
+        tools.addStretch(1)
+        self.trim_start = self._time_box("Start of the clip", "start")
+        self.trim_end = self._time_box("End of the clip", "end")
+        for text, box, side in (("Start", self.trim_start, "start"), ("End", self.trim_end, "end")):
+            tools.addWidget(self._label(text, "muted"))
+            tools.addWidget(box)
+            tools.addWidget(
+                self._button(
+                    "Set", tip=f"Make the playhead the {side} of the clip",
+                    run=lambda side=side: self._trim(side, self._playhead()),
+                )  # fmt: skip
+            )
+        inside.addLayout(tools)
+        return card
+
+    def _time_box(self, name, side):
+        box = QDoubleSpinBox(self)
+        # Without arrows: the arrow keys, the wheel and typing do the same.
+        box.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+        box.setDecimals(2)
+        box.setSingleStep(0.1)
+        box.setSuffix(" s")
+        box.setFixedWidth(82)
+        box.setKeyboardTracking(False)
+        box.setAccessibleName(name)
+        box.setToolTip(f"{name}, in seconds")
+        box.valueChanged.connect(lambda value: self._trim(side, value))
+        return box
+
+    def _build_side(self):
+        card, inside = self._card()
+        tabs, tab_row = self._card("inset", (4, 4, 4, 4))
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        tab_row.addLayout(row)
+        self.pages = QStackedWidget(card)
+        self.tabs = []
+        for number, text in enumerate(("Captions", "Sound")):
+            tab = self._button(text, "tab", run=lambda number=number: self._show_page(number))
+            tab.setCheckable(True)
+            row.addWidget(tab, 1)
+            self.tabs.append(tab)
+        self.pages.addWidget(self._build_captions())
+        self.pages.addWidget(self._build_sound())
+        inside.addWidget(tabs)
+        inside.addWidget(self.pages, 1)
+        self._show_page(0)
+        return card
+
+    def _show_page(self, number):
+        self.pages.setCurrentIndex(number)
+        for index, tab in enumerate(self.tabs):
+            tab.setChecked(index == number)
+
+    def _build_captions(self):
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
         # Search the caption text (2.9.11): Enter = next, Shift+Enter = previous.
         search_row = QHBoxLayout()
-        self.search = QLineEdit(right)
-        self.search.setPlaceholderText("Search captions…  (Ctrl+F)")
+        search_row.setSpacing(6)
+        self.search = QLineEdit(page)
+        self.search.setPlaceholderText("Search captions (Ctrl+F)")
         self.search.setClearButtonEnabled(True)
         self.search.setToolTip(
             "Find caption lines with this text. Enter goes to the next match, "
@@ -224,78 +410,224 @@ class ClipEditor(QMainWindow):
         )
         self.search.textChanged.connect(self._search_changed)
         self.search.returnPressed.connect(lambda: self._step_match(1))
+        self.match_label = self._label("", "muted")
+        self.previous_match = self._button("Previous", run=lambda: self._step_match(-1))
+        self.next_match = self._button("Next", run=lambda: self._step_match(1))
+        search_row.addWidget(self.search, 1)
+        for widget in (self.match_label, self.previous_match, self.next_match):
+            search_row.addWidget(widget)
+        column.addLayout(search_row)
+        self.editor = CueEdit(page)
+        self.editor.textChanged.connect(self._text_changed)
+        self.editor.cue_double_clicked.connect(self._jump_to_cue)
+        column.addWidget(self.editor, 1)
+        cue_row = QHBoxLayout()
+        cue_row.addWidget(
+            self._button(
+                "Play this caption",
+                tip="Jump the video to the caption the cursor is in (or double-click it)",
+                run=lambda: self._jump_to_cue(self.editor.textCursor().position()),
+            )
+        )
+        cue_row.addStretch(1)
+        column.addLayout(cue_row)
+        return page
+
+    def _build_sound(self):
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(12)
+
+        box, inside = self._card("inset")
+        head = QHBoxLayout()
+        head.addWidget(self._label("Volume", "section"))
+        head.addStretch(1)
+        self.levels_button = self._button(
+            "Recommended",
+            tip="Speaker as recorded, nasheed quiet behind them",
+            run=self._recommended_levels,
+        )
+        head.addWidget(self.levels_button)
+        inside.addLayout(head)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        self.speaker_volume, self.speaker_value = self._volume_row(
+            grid, 0, "Speaker", 200, 100, "100% is the speaker as recorded"
+        )
+        self.nasheed_volume, self.nasheed_value = self._volume_row(
+            grid, 1, "Nasheed", 100, audio_mix.RECOMMENDED,
+            "50% is recommended. Even 100% stays below the speaker's normal loudness",
+        )  # fmt: skip
+        inside.addLayout(grid)
+        self.level_note = self._label("", "muted")
+        self.level_note.setWordWrap(True)
+        inside.addWidget(self.level_note)
+        column.addWidget(box)
+
+        box, inside = self._card("inset")
+        head = QHBoxLayout()
+        self.nasheed_on = QCheckBox("Nasheed under this clip", self)
+        self.nasheed_on.toggled.connect(self._nasheed_toggled)
+        head.addWidget(self.nasheed_on)
+        head.addStretch(1)
+        self.shuffle_button = self._button(
+            "Pick another", shape="shuffle",
+            tip="A different nasheed that suits what is said in this clip",
+            run=self._pick_another,
+        )  # fmt: skip
+        head.addWidget(self.shuffle_button)
+        inside.addLayout(head)
+        now = QHBoxLayout()
+        self.now_title = self._label("", "section")
+        self.now_title.setWordWrap(True)
+        self.now_tone = self._label("", "chip")
+        now.addWidget(self.now_title, 1)
+        now.addWidget(self.now_tone)
+        inside.addLayout(now)
+        self.now_note = self._label("", "muted")
+        self.now_note.setWordWrap(True)
+        inside.addWidget(self.now_note)
+        column.addWidget(box)
+
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        head.addWidget(self._label("Library", "section"))
+        head.addStretch(1)
+        self.tone_filter = QComboBox(self)
+        self.tone_filter.setAccessibleName("Show nasheeds of this tone")
+        self.tone_filter.setFixedWidth(132)
+        self.tone_filter.addItem("All tones", "")
+        for tone, text in nasheeds.TONES.items():
+            self.tone_filter.addItem(text, tone)
+        self.tone_filter.currentIndexChanged.connect(lambda _index: self._show_library())
+        head.addWidget(self.tone_filter)
+        self.add_button = self._button(
+            "Add nasheeds…", shape="add", tip="Add sound files, or a ZIP with sound files",
+            run=self._add_nasheeds,
+        )  # fmt: skip
+        head.addWidget(self.add_button)
+        column.addLayout(head)
+        self.nasheed_list = QListWidget(page)
+        self.nasheed_list.setAccessibleName("Nasheed library")
+        self.nasheed_list.itemClicked.connect(self._nasheed_clicked)
+        self.nasheed_list.itemActivated.connect(self._nasheed_clicked)
+        self.nasheed_list.currentItemChanged.connect(lambda *_items: self._refresh_library_row())
+        column.addWidget(self.nasheed_list, 1)
+        self.empty_note = QLabel(
+            "Your library is empty. Add nasheeds you may use in your videos. "
+            f'<a href="{NASHEED_SITE}" style="color:{self.theme["highlight_fg"]}">Aswati</a> '
+            "offers a free pack of voice-only ones for videos: download its ZIP, then add it here. "
+            "Each nasheed is sorted by tone on this PC.",
+            page,
+        )
+        self.empty_note.setObjectName("muted")
+        self.empty_note.setWordWrap(True)
+        self.empty_note.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.empty_note.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        column.addWidget(self.empty_note, 1)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.remove_button = self._button(
+            "", "icon", "remove", "Remove the selected nasheed from the library", self._remove_nasheed
+        )
+        row.addStretch(1)
+        row.addWidget(self.remove_button)
+        column.addLayout(row)
+        return page
+
+    def _volume_row(self, grid, row, text, highest, value, tip):
+        slider = QSlider(Qt.Orientation.Horizontal, self)
+        slider.setRange(0, highest)
+        slider.setValue(value)
+        slider.setPageStep(10)
+        slider.setToolTip(tip)
+        slider.setAccessibleName(f"{text} volume")
+        slider.valueChanged.connect(lambda _value: self._sound_changed())
+        shown = self._label(f"{value}%")
+        shown.setMinimumWidth(44)
+        grid.setRowMinimumHeight(row, 26)
+        shown.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        grid.addWidget(self._label(text), row, 0)
+        grid.addWidget(slider, row, 1)
+        grid.addWidget(shown, row, 2)
+        return slider, shown
+
+    def _build_shortcuts(self):
         for keys in ("Shift+Return", "Shift+Enter"):
             backwards = QShortcut(QKeySequence(keys), self.search, lambda: self._step_match(-1))
             # Only in the search box: Shift+Enter in the captions stays a line break.
             backwards.setContext(Qt.ShortcutContext.WidgetShortcut)
-        QShortcut(QKeySequence.StandardKey.Find, self, self._focus_search)
-        QShortcut(QKeySequence("F3"), self, lambda: self._step_match(1))
-        QShortcut(QKeySequence("Shift+F3"), self, lambda: self._step_match(-1))
-        self.previous_match = QPushButton("Previous", right)
-        self.previous_match.clicked.connect(lambda: self._step_match(-1))
-        self.next_match = QPushButton("Next", right)
-        self.next_match.clicked.connect(lambda: self._step_match(1))
-        self.match_label = QLabel("", right)
-        self.match_label.setObjectName("status")
-        self.match_label.setMinimumWidth(90)
-        search_row.addWidget(self.search, 1)
-        search_row.addWidget(self.match_label)
-        search_row.addWidget(self.previous_match)
-        search_row.addWidget(self.next_match)
-        right_layout.addLayout(search_row)
-        self.editor = CueEdit(right)
-        self.editor.setPlainText(srt_text)
-        self.editor.textChanged.connect(self._text_changed)
-        self.editor.cue_double_clicked.connect(self._jump_to_cue)
-        right_layout.addWidget(self.editor, 1)
-        self.status = QLabel("Loading video…", right)
-        self.status.setObjectName("status")
-        self.status.setWordWrap(True)
-        right_layout.addWidget(self.status)
-        footer = QHBoxLayout()
-        # On (default): saving gives the captions a new random look. Off:
-        # edits and trims keep the clip's current look (2.9.15).
-        self.new_style = QCheckBox("New random caption style", right)
-        self.new_style.setChecked(True)
-        self.new_style.setToolTip(
-            "On: saving makes the clip again with a new random caption style.\n"
-            "Off: your caption edits and trim keep the clip's current caption style."
-        )
-        self.new_style.toggled.connect(self._update_save_label)
-        footer.addWidget(self.new_style)
-        footer.addStretch(1)
-        self.close_button = QPushButton("Close", right)
-        self.close_button.clicked.connect(self.close)
-        self.save_button = QPushButton("Save", right)
-        self.save_button.setObjectName("save")
-        self.save_button.clicked.connect(self._save)
-        footer.addWidget(self.close_button)
-        footer.addWidget(self.save_button)
-        right_layout.addLayout(footer)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([600, 760])
+        # While typing, the text boxes take the plain keys before these do.
+        for keys, run in (
+            (QKeySequence.StandardKey.Find, self._focus_search),
+            ("F3", lambda: self._step_match(1)),
+            ("Shift+F3", lambda: self._step_match(-1)),
+            ("Space", self._space),
+            ("S", self._split),
+            ("Delete", self._toggle_part),
+            ("Ctrl+Z", self._undo),
+            ("Ctrl+Y", self._redo),
+            ("Ctrl+S", self._save),
+        ):
+            QShortcut(QKeySequence(keys), self, run)
 
-        self.player = QMediaPlayer(self)
-        self.player.setAudioOutput(self.audio)
-        self.player.setVideoOutput(self.video)
-        self.player.positionChanged.connect(self._position_changed)
-        self.player.durationChanged.connect(self._duration_changed)
-        self.player.playbackStateChanged.connect(
-            lambda state: self.play_button.setText(
-                "Pause" if state == QMediaPlayer.PlaybackState.PlayingState else "Play"
-            )
-        )
-        self.player.mediaStatusChanged.connect(self._media_status_changed)
-        self.player.errorOccurred.connect(
-            lambda _error, text: self._set_status(f"Playback error: {text}", warn=True)
-        )
-        self._text_changed()
-        self._load_media()
+    def _space(self):
+        """Space plays, unless it should press the button that has the focus."""
+        focused = self.focusWidget()
+        if isinstance(focused, QAbstractButton) and focused is not self.play_button:
+            focused.click()
+        else:
+            self._toggle_play()
 
-        self.reader = _StdinReader()
-        self.reader.message.connect(self._on_message)
-        self.reader.start()
+    # ---- work in the background
+    def _work(self, key, job):
+        """Run ``job`` in a thread; only the newest result per key is used."""
+        token = self._tokens[key] = self._tokens.get(key, 0) + 1
+
+        def run():
+            result = error = None
+            try:
+                result = job(token)
+            except Exception as exc:
+                error = exc
+            try:
+                self.worked.emit(key, token, result, error)
+            except (RuntimeError, TypeError):
+                pass  # the window was closed meanwhile
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _work_done(self, key, token, result, error):
+        if token != self._tokens.get(key):
+            return
+        if key == "peaks" and not error:
+            self.timeline.peaks = result
+            self.timeline.update()
+        elif key == "stem":
+            if error:
+                self._set_status(f"The nasheed could not be played: {error}", warn=True)
+                return
+            self.nasheed_player.setSource(QUrl.fromLocalFile(str(result)))
+            self._follow_nasheed(force=True)
+            self._refresh_now()
+        elif key == "library":
+            self.library = result or []
+            self._show_library()
+            self._refresh_now()
+            self._sound_changed(rebuild=True)
+        elif key == "add":
+            self.add_button.setEnabled(True)
+            if error:
+                self._set_status(f"The nasheeds could not be added: {error}", warn=True)
+                return
+            added, failed = result["added"], result["failed"]
+            text = f"Added {len(added)} nasheed{'s' if len(added) != 1 else ''}."
+            if failed:
+                text += " Not added: " + "; ".join(failed[:3])
+                text += f"; and {len(failed) - 3} more." if len(failed) > 3 else "."
+            self._set_status(text, warn=bool(failed))
+            self._refresh_library()
 
     # ---- protocol
     @staticmethod
@@ -305,12 +637,13 @@ class ClipEditor(QMainWindow):
 
     def _on_message(self, payload):
         kind = payload.get("type")
-        if kind == "progress":
+        if kind == "clip":
+            self.connected = True
+            self.about = str(payload.get("about") or "")
+            self.used = list(payload.get("used") or [])
+            self._show_sound(payload.get("sound"))
+        elif kind == "progress":
             self._set_status(payload.get("message", "Working…"))
-        elif kind == "captions":
-            self.editor.setPlainText(payload.get("srt", ""))
-            self._set_busy(False)
-            self._set_status(payload.get("message", "New captions are in. Review, then save."))
         elif kind == "done":
             srt_text = payload.get("srt")
             if srt_text is not None:
@@ -319,13 +652,17 @@ class ClipEditor(QMainWindow):
             self._set_busy(False)
             self._autoplay = self._saving and self._saving_new_style
             self._saving_new_style = False
-            self._load_media(reset_trim=True)
+            if "sound" in payload:
+                self._show_sound(payload["sound"])
+            self._load_media(reset_cuts=True)
             self._update_save_label()
             message = payload.get("message", "Saved.")
-            self._set_status(message)
+            warning = bool(payload.get("warning"))
+            self._set_status(message, warn=warning)
             if self._saving:
                 self._saving = False
-                self._popup("Clip saved", message, QMessageBox.Icon.Information)
+                kind = QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information
+                self._popup("Clip saved", message, kind)
         elif kind == "error":
             self._set_busy(False)
             self._saving_new_style = False
@@ -351,57 +688,70 @@ class ClipEditor(QMainWindow):
         box.open()
 
     # ---- media
-    def _load_media(self, reset_trim=False):
-        self._reset_trim = reset_trim or not self.trim_end.value()
+    def _load_media(self, reset_cuts=False):
+        self._reset_cuts = self._reset_cuts or reset_cuts
         self.player.setSource(QUrl())
-        self.player.setSource(QUrl.fromLocalFile(str(self.media_path)))
+        self._loads += 1
+        folder = self.folder / f"clip-{self._loads}"
+        folder.mkdir()
+        try:
+            self.playing = audio_mix.clean_media(self.media_path, folder)
+        except Exception as exc:
+            self.playing = self.media_path
+            self._set_status(f"The clip plays with its saved sound: {exc}", warn=True)
+        self.player.setSource(QUrl.fromLocalFile(str(self.playing)))
+        media = self.playing
+        self._work("peaks", lambda _token: audio_mix.peaks(media))
+        self.stem_timer.start()
 
     def _release_media(self):
         """Let go of the clip file so the app can replace it."""
-        self.player.stop()
-        self.player.setSource(QUrl())
+        for player in (self.player, self.nasheed_player):
+            player.stop()
+            player.setSource(QUrl())
 
     def _playhead(self):
         return self.player.position() / 1000.0
 
-    @staticmethod
-    def _clock(milliseconds):
-        tenths = max(0, int(milliseconds // 100))
-        return f"{tenths // 600:02}:{(tenths // 10) % 60:02}.{tenths % 10}"
-
-    def _show_time(self, milliseconds):
-        self.time_label.setText(
-            f"{self._clock(milliseconds)} / {self._clock(self.player.duration())}"
-        )
+    def _show_time(self, seconds):
+        self.time_label.setText(f"{clock(seconds)} / {clock(self.cuts.duration)}")
 
     def _position_changed(self, milliseconds):
-        if not self._seeking:
-            self.timeline.setValue(milliseconds)
-        self._show_time(milliseconds)
-        self._show_active_cue(milliseconds / 1000.0)
+        seconds = milliseconds / 1000.0
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        if playing and self.cuts.duration:
+            # Playing shows the clip as it will be saved: jump over what is cut.
+            goes_on = self.cuts.next_kept(seconds)
+            if goes_on is None:
+                self.player.pause()
+            elif goes_on > seconds + 0.02:
+                self.player.setPosition(int(goes_on * 1000) + 1)
+                return
+        self.timeline.set_playhead(seconds)
+        self._show_time(seconds)
+        self._show_active_cue(seconds)
+        self._refresh_cut_buttons()
+        self._follow_nasheed()
 
-    def _seek_from_slider(self):
-        self.player.setPosition(self.timeline.value())
-        self._seeking = False
+    def _seek(self, seconds):
+        self.player.setPosition(int(seconds * 1000))
+        self._follow_nasheed(force=True)
 
-    def _nudge(self, milliseconds):
-        self.player.setPosition(
-            max(0, min(self.player.duration(), self.player.position() + milliseconds))
-        )
+    def _nudge(self, seconds):
+        self._seek(max(0.0, min(self.cuts.duration, self._playhead() + seconds)))
 
     def _duration_changed(self, milliseconds):
         if milliseconds <= 0:
             return
-        self.timeline.setRange(0, milliseconds)
         duration = milliseconds / 1000.0
-        for box in (self.trim_start, self.trim_end):
-            box.setRange(0.0, duration)
-        if self._reset_trim:
-            self.trim_start.setValue(0.0)
-            self.trim_end.setValue(duration)
-            self._reset_trim = False
-        self._show_time(self.player.position())
-        self._update_save_label()
+        if self._reset_cuts or (
+            abs(duration - self.cuts.duration) > 0.01 and not self.cuts.can_undo
+        ):
+            self.cuts.reset(duration)
+            self.timeline.part = -1
+            self._reset_cuts = False
+        self._cuts_changed(rebuild=False)
+        self._show_time(self._playhead())
 
     def _media_status_changed(self, status):
         if status == QMediaPlayer.MediaStatus.LoadedMedia and self._autoplay:
@@ -410,10 +760,11 @@ class ClipEditor(QMainWindow):
             self.player.setPosition(0)
             self.player.play()
         if status == QMediaPlayer.MediaStatus.LoadedMedia and not self.busy:
-            self._set_status(
-                "Edit captions on the right, set a trim on the left, then press Save. "
-                "Double-click a caption to play it."
-            )
+            if self.status.text() == "Loading video…":
+                self._set_status(
+                    "Split at the playhead, choose a part on the timeline and cut it out. "
+                    "Double-click a caption to play it."
+                )
         elif status == QMediaPlayer.MediaStatus.InvalidMedia:
             self._autoplay = False
             self._set_status("This clip could not be played.", warn=True)
@@ -421,8 +772,326 @@ class ClipEditor(QMainWindow):
     def _toggle_play(self):
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
+            return
+        if self.cuts.next_kept(self._playhead()) is None and self.cuts.keep_ranges():
+            self.player.setPosition(int(self.cuts.keep_ranges()[0][0] * 1000))
+        self.player.play()
+
+    def _playback_changed(self, state):
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.play_button.setIcon(icon("pause" if playing else "play", self.theme["on_accent"]))
+        self.play_button.setToolTip("Pause (Space)" if playing else "Play (Space)")
+        self.play_button.setAccessibleName("Pause" if playing else "Play")
+        self._follow_nasheed(force=True)
+
+    def _speed_changed(self):
+        for player in (self.player, self.nasheed_player):
+            player.setPlaybackRate(float(self.speed.currentData()))
+
+    def _mute_changed(self, muted):
+        self.audio.setMuted(muted)
+        self.nasheed_audio.setMuted(muted)
+        self.mute.setIcon(icon("muted" if muted else "sound", self.theme["fg"]))
+        self.mute.setAccessibleName("Unmute" if muted else "Mute")
+
+    def _follow_nasheed(self, force=False):
+        """Keep the nasheed at the same moment as the video."""
+        player = self.nasheed_player
+        if player.source().isEmpty():
+            return
+        wanted = int(self.cuts.to_output(self._playhead()) * 1000)
+        if force or abs(player.position() - wanted) > 300:
+            player.setPosition(wanted)
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            if player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+                player.play()
         else:
-            self.player.play()
+            player.pause()
+
+    # ---- splitting, cutting and trimming
+    def _cuts_changed(self, rebuild=True):
+        cuts = self.cuts
+        for box, value in ((self.trim_start, cuts.start), (self.trim_end, cuts.end)):
+            box.blockSignals(True)
+            box.setRange(0.0, cuts.duration)
+            box.setValue(value)
+            box.blockSignals(False)
+        kept = cuts.kept_seconds()
+        self.length_chip.setText(
+            f"{kept:.1f} s"
+            if abs(kept - cuts.duration) < 0.05
+            else f"{kept:.1f} s of {cuts.duration:.1f} s"
+        )
+        self.timeline.part = min(self.timeline.part, len(cuts.removed) - 1)
+        self.timeline.update()
+        self._refresh_cut_buttons()
+        self._update_save_label()
+        if rebuild:
+            self.stem_timer.start()
+
+    def _refresh_cut_buttons(self):
+        cuts, part = self.cuts, self.timeline.part
+        ready = not self.busy
+        self.split_button.setEnabled(ready and cuts.can_split(self._playhead()))
+        gone = 0 <= part < len(cuts.removed) and cuts.removed[part]
+        text = "Put back" if gone else "Cut out"
+        if self.cut_button.text() != text:
+            self.cut_button.setText(text)
+            self.cut_button.setAccessibleName(text)
+            shape = "restore" if gone else "cut"
+            self.cut_button.setIcon(icon(shape, self.theme["fg"], self.theme["disabled_fg"]))
+        self.cut_button.setEnabled(ready and len(cuts.removed) > 1 and cuts.can_toggle(part))
+        self.undo_button.setEnabled(ready and cuts.can_undo)
+        self.redo_button.setEnabled(ready and cuts.can_redo)
+
+    def _split(self):
+        if self.busy or not self.cuts.split(self._playhead()):
+            return
+        # The part after the split is usually the one to look at next.
+        self.timeline.part = self.cuts.part_at(self._playhead() + 0.001)
+        self._cuts_changed(rebuild=False)
+
+    def _toggle_part(self):
+        if self.busy or len(self.cuts.removed) < 2:
+            return
+        if self.cuts.toggle(self.timeline.part):
+            self._cuts_changed()
+
+    def _undo(self):
+        if not self.busy and self.cuts.undo():
+            self._cuts_changed()
+
+    def _redo(self):
+        if not self.busy and self.cuts.redo():
+            self._cuts_changed()
+
+    def _trim(self, side, seconds):
+        if self.busy:
+            return
+        self.cuts.remember()
+        self.cuts.set_trim(**{side: seconds})
+        self._cuts_changed()
+
+    # ---- sound
+    def _sound(self):
+        """The choices on the Sound tab, as they are saved with the clip."""
+        return audio_mix.normalized(
+            {
+                "speaker": self.speaker_volume.value(),
+                "nasheed": self.nasheed_id if self.nasheed_on.isChecked() else "",
+                "volume": self.nasheed_volume.value(),
+            }
+        )
+
+    def _show_sound(self, sound):
+        """Show a clip's saved sound; this is also what "changed" is measured from."""
+        self.saved_sound = audio_mix.normalized(sound)
+        self.nasheed_id = self.saved_sound["nasheed"] or self.nasheed_id
+        self.match_note = ""
+        for widget, value in (
+            (self.speaker_volume, self.saved_sound["speaker"]),
+            (
+                self.nasheed_volume,
+                # Not chosen yet: the default from Setup, Nasheeds.
+                self.saved_sound["volume"]
+                if self.saved_sound["nasheed"]
+                else default_nasheed_volume(),
+            ),
+            (self.nasheed_on, bool(self.saved_sound["nasheed"])),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value) if isinstance(widget, QSlider) else widget.setChecked(value)
+            widget.blockSignals(False)
+        self._show_library()
+        self._sound_changed(rebuild=True)
+
+    def _set_volumes(self):
+        # Half of full volume is "as recorded", so 200% can be heard here too.
+        sound = self._sound()
+        self.audio.setVolume(audio_mix.speaker_gain(sound["speaker"]) / 2)
+        self.nasheed_audio.setVolume(audio_mix.nasheed_gain(sound["volume"]) / 2)
+
+    def _sound_changed(self, rebuild=False):
+        self._set_volumes()
+        self.speaker_value.setText(f"{self.speaker_volume.value()}%")
+        self.nasheed_value.setText(f"{self.nasheed_volume.value()}%")
+        on = bool(self._sound()["nasheed"])
+        self.nasheed_volume.setEnabled(on and not self.busy)
+        gap = audio_mix.below_speaker_db(self._sound())
+        close = gap is not None and gap < 10
+        self.level_note.setObjectName("warn" if close else "muted")
+        self._restyle(self.level_note)
+        self.level_note.setText(
+            "The nasheed may cover the speaker's words. Lower it, or raise the speaker."
+            if close
+            else "The nasheed is quieter while the speaker talks and rises a little in the pauses."
+        )
+        self._refresh_now()
+        self._update_save_label()
+        if rebuild:
+            self.stem_timer.start()
+
+    def _recommended_levels(self):
+        self.speaker_volume.setValue(100)
+        self.nasheed_volume.setValue(audio_mix.RECOMMENDED)
+
+    def _track(self):
+        return next((item for item in self.library if item["id"] == self.nasheed_id), None)
+
+    def _nasheed_toggled(self, on):
+        if on and self._track() is None:
+            self._pick_another()
+            if self._track() is None:
+                self.nasheed_on.blockSignals(True)
+                self.nasheed_on.setChecked(False)
+                self.nasheed_on.blockSignals(False)
+                self._set_status("Add nasheeds to your library first.", warn=True)
+                return
+        self._sound_changed(rebuild=True)
+
+    def _pick_another(self):
+        """A random nasheed in the tone that suits what is said in the clip."""
+        kept = self.cuts.keep_ranges()
+        said = " ".join(
+            cue["text"]
+            for cue in self.cues
+            if not kept or any(a < cue["end"] and cue["start"] < b for a, b in kept)
+        )
+        match = nasheeds.clip_tone(said, self.about, self.cuts.kept_seconds())
+        chosen = nasheeds.pick(self.library, match["tone"], self.used, self.nasheed_id)
+        if chosen is None:
+            return
+        wanted = nasheeds.TONES[match["tone"]].lower()
+        note = f"This clip suits {'a' if wanted[0] not in 'aeiou' else 'an'} {wanted} nasheed"
+        if match["words"]:
+            note += ": it mentions " + ", ".join(f"“{word}”" for word in match["words"])
+        note += "."
+        if chosen["tone"] != match["tone"]:
+            note += " Your library has none, so this is the closest."
+        self._use(chosen["id"], note)
+
+    def _use(self, nasheed_id, note=""):
+        self.nasheed_id, self.match_note = nasheed_id, note
+        self.nasheed_on.blockSignals(True)
+        self.nasheed_on.setChecked(True)
+        self.nasheed_on.blockSignals(False)
+        self._select_in_list(nasheed_id)
+        self._sound_changed(rebuild=True)
+
+    def _prepare_nasheed(self):
+        """Make the nasheed ready for the clip as it is cut now, then play along."""
+        sound, track = self._sound(), self._track()
+        self._tokens["stem"] = self._tokens.get("stem", 0) + 1
+        if self.busy:
+            return
+        ranges = self.cuts.keep_ranges()
+        if not sound["nasheed"] or track is None or not ranges or self.player.source().isEmpty():
+            self.nasheed_player.stop()
+            self.nasheed_player.setSource(QUrl())
+            return
+        media, folder = self.playing, self.folder
+        self._work(
+            "stem",
+            lambda token: audio_mix.build_stem(
+                media, track, folder / f"nasheed-{token}.wav", ranges
+            ),
+        )
+
+    # ---- the nasheed library
+    def _refresh_library(self):
+        self._work("library", lambda _token: nasheeds.library())
+
+    def _show_library(self):
+        wanted, chosen = self.tone_filter.currentData(), self._selected_id()
+        self.nasheed_list.blockSignals(True)
+        self.nasheed_list.clear()
+        for item in self.library:
+            if wanted and item["tone"] != wanted:
+                continue
+            length = int(item["seconds"])
+            row = QListWidgetItem(
+                f"{item['title']}\n{nasheeds.TONES[item['tone']]}  ·  {length // 60}:{length % 60:02}"
+            )
+            row.setData(Qt.ItemDataRole.UserRole, item["id"])
+            self.nasheed_list.addItem(row)
+        self.nasheed_list.blockSignals(False)
+        self._select_in_list(chosen or self.nasheed_id)
+        empty = not self.library
+        self.empty_note.setVisible(empty)
+        self.nasheed_list.setVisible(not empty)
+        self._refresh_library_row()
+
+    def _select_in_list(self, nasheed_id):
+        for row in range(self.nasheed_list.count()):
+            if self.nasheed_list.item(row).data(Qt.ItemDataRole.UserRole) == nasheed_id:
+                self.nasheed_list.setCurrentRow(row)
+                self.nasheed_list.scrollToItem(self.nasheed_list.item(row))
+                return
+        self.nasheed_list.setCurrentRow(-1)
+
+    def _selected_id(self):
+        row = self.nasheed_list.currentItem()
+        return row.data(Qt.ItemDataRole.UserRole) if row else ""
+
+    def _refresh_library_row(self):
+        chosen = next((item for item in self.library if item["id"] == self._selected_id()), None)
+        for widget in (self.remove_button, self.tone_filter):
+            widget.setVisible(bool(self.library))
+        self.remove_button.setEnabled(chosen is not None and not self.busy)
+
+    def _refresh_now(self):
+        """The line that says which nasheed is under the clip, and why."""
+        track, on = self._track(), self.nasheed_on.isChecked()
+        shown = on and track is not None
+        self.now_title.setVisible(on)
+        self.now_tone.setVisible(shown)
+        if shown:
+            self.now_title.setText(track["title"])
+            self.now_tone.setText(nasheeds.TONES[track["tone"]])
+            note = self.match_note
+        elif on:
+            self.now_title.setText(nasheeds.title_of(self.nasheed_id))
+            note = "This nasheed is no longer in your library. Pick another one."
+        else:
+            note = "Turn it on and the app picks one that suits this clip." if self.library else ""
+        self.now_note.setText(note)
+        self.now_note.setVisible(bool(note))
+        ready = bool(self.library) and not self.busy
+        self.shuffle_button.setEnabled(ready)
+        self.nasheed_on.setEnabled((ready or on) and not self.busy)
+
+    def _nasheed_clicked(self, row):
+        chosen = row.data(Qt.ItemDataRole.UserRole)
+        if not self.busy and (chosen != self.nasheed_id or not self.nasheed_on.isChecked()):
+            self._use(chosen, "Your choice.")
+
+    def _add_nasheeds(self):
+        kinds = " ".join(f"*{ending}" for ending in (*nasheeds.SOUND_FILES, ".zip"))
+        paths, _kind = QFileDialog.getOpenFileNames(
+            self, "Add nasheeds", str(Path.home() / "Downloads"), f"Nasheeds ({kinds})"
+        )
+        if not paths:
+            return
+        self.add_button.setEnabled(False)
+        self._set_status("Adding the nasheeds and listening to their tone…")
+        self._work("add", lambda _token: nasheeds.add(paths))
+
+    def _remove_nasheed(self):
+        chosen = next((item for item in self.library if item["id"] == self._selected_id()), None)
+        if chosen is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Remove nasheed",
+            f"Delete “{chosen['title']}” from the app's library?\n\n"
+            "Clips that already have it keep their sound.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.nasheed_player.stop()
+        self.nasheed_player.setSource(QUrl())
+        nasheeds.remove(chosen["id"])
+        self._refresh_library()
 
     # ---- captions
     def _text_changed(self):
@@ -432,6 +1101,7 @@ class ClipEditor(QMainWindow):
         self._find_matches(keep_position=True)
         self._show_active_cue(self._playhead())
         self._update_save_label()
+        self.stem_timer.start()
 
     def _show_active_cue(self, seconds):
         index = srt_edit.cue_at(self.cues, seconds)
@@ -468,8 +1138,6 @@ class ClipEditor(QMainWindow):
         self.search.selectAll()
 
     def _find_matches(self, keep_position=False):
-        if not hasattr(self, "search"):
-            return
         previous = (
             self.matches[self.match_index]["start"]
             if keep_position and 0 <= self.match_index < len(self.matches)
@@ -537,72 +1205,84 @@ class ClipEditor(QMainWindow):
 
     # ---- actions
     def _plan(self):
-        duration = self.player.duration() / 1000.0 or self.trim_end.value()
+        duration = self.cuts.duration
+        ranges = self.cuts.keep_ranges() or [(0.0, duration)]
         return srt_edit.plan_clip_edit(
             self.original_srt,
             self.editor.toPlainText(),
             duration,
-            self.trim_start.value(),
-            self.trim_end.value(),
-            self._new_style(),
+            ranges[0][0],
+            ranges[-1][1],
+            self.new_style.isChecked(),
+            self._sound() != self.saved_sound,
+            len(ranges) > 1,
         )
 
-    def _new_style(self):
-        box = getattr(self, "new_style", None)
-        return True if box is None else box.isChecked()
-
     def _update_save_label(self):
-        if not hasattr(self, "save_button"):
-            return
         plan = self._plan()
+        cut = "cuts" if len(self.cuts.keep_ranges()) > 1 else "trim"
         if plan["action"] == "render":
             if plan["captions_changed"]:
                 text = "Save captions"
             elif plan["trimmed"]:
-                text = "Save trim in a new style"
+                text = f"Save {cut} in a new style"
             else:
                 text = "Apply a new caption style"
         else:
-            text = {"trim": "Save trim", "none": "Save"}[plan["action"]]
+            text = {"trim": f"Save {cut}", "sound": "Save sound", "none": "Save"}[plan["action"]]
+        if plan["sound_changed"] and plan["action"] in ("render", "trim"):
+            text = "Save changes"
         self.save_button.setText(text)
-        self.save_button.setEnabled(not self.busy and plan["action"] != "none")
+        self.save_button.setAccessibleName(text)
+        self.save_button.setEnabled(
+            not self.busy and plan["action"] != "none" and self.cuts.duration > 0
+        )
 
     def _set_busy(self, busy):
         self.busy = busy
         self.editor.setReadOnly(busy)
-        self.retranscribe_button.setEnabled(not busy)
-        self.close_button.setEnabled(not busy)
-        self._update_save_label()
+        for widget in (
+            self.close_button,
+            self.trim_start,
+            self.trim_end,
+            self.speaker_volume,
+            self.levels_button,
+            self.add_button,
+            self.timeline,
+            self.nasheed_list,
+        ):
+            widget.setEnabled(not busy)
+        self._refresh_cut_buttons()
+        self._refresh_library_row()
+        self._sound_changed()
+
+    @staticmethod
+    def _restyle(widget):
+        """Apply the stylesheet rule for the widget's new object name."""
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
     def _set_status(self, text, warn=False):
         self.status.setObjectName("warn" if warn else "status")
-        # Re-apply the stylesheet rule for the new object name.
-        self.status.style().unpolish(self.status)
-        self.status.style().polish(self.status)
+        self._restyle(self.status)
         self.status.setText(text)
-
-    def _retranscribe(self):
-        if self.editor.toPlainText().strip() != self.original_srt.strip():
-            answer = QMessageBox.question(
-                self,
-                "Re-transcribe",
-                "Re-transcribing replaces the captions you edited. Continue?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        self._set_busy(True)
-        self._set_status("Transcribing this clip again…")
-        self._send({"type": "retranscribe"})
 
     def _save(self):
         plan = self._plan()
-        if plan["action"] == "none":
+        if self.busy or plan["action"] == "none" or self.cuts.duration <= 0:
             return
-        left, right = self.trim_start.value(), self.trim_end.value()
-        if right - left < 1.0:
-            self._set_status("Keep at least one second between trim start and end.", warn=True)
+        if not self.connected:
+            self._set_status(
+                "The app was updated while it was open. Close it, start it again and edit this "
+                "clip there. Nothing was saved.",
+                warn=True,
+            )
             return
-        duration = self.player.duration() / 1000.0 or right
+        sound = self._sound()
+        if plan["sound_changed"] and sound["nasheed"] and self._track() is None:
+            self._set_status("This nasheed is no longer in your library. Pick another one.", True)
+            return
+        duration = self.cuts.duration
         problems = srt_edit.timing_problems(self.cues, duration)
         if plan["captions_changed"] and problems:
             self._set_status("Fix the caption times first: " + "; ".join(problems[:3]), warn=True)
@@ -616,23 +1296,24 @@ class ClipEditor(QMainWindow):
         self._send(
             {
                 "type": "save",
-                "action": plan["action"],
                 "srt": self.editor.toPlainText(),
-                "trim_start": left,
-                "trim_end": right,
+                "ranges": self.cuts.keep_ranges(),
                 "duration": duration,
-                "new_style": self._new_style(),
+                "new_style": self.new_style.isChecked(),
+                "sound": sound,
             }
         )
 
     def closeEvent(self, event):
         if self.busy and not self._closing_ok:
-            self._set_status("Wait until saving or re-transcribing has finished.", warn=True)
+            self._set_status("Wait until saving has finished.", warn=True)
             event.ignore()
             return
         plan = self._plan()
         # Only real edits count: the ticked style checkbox alone is not a change.
-        if not self._closing_ok and (plan["captions_changed"] or plan["trimmed"]):
+        if not self._closing_ok and (
+            plan["captions_changed"] or plan["trimmed"] or plan["sound_changed"]
+        ):
             answer = QMessageBox.question(
                 self, "Close clip editor", "Close without saving your changes?"
             )
@@ -644,6 +1325,7 @@ class ClipEditor(QMainWindow):
         self.audio.setMuted(True)
         if not self._closing_ok:
             self._send({"type": "closed"})
+        shutil.rmtree(self.folder, ignore_errors=True)
         event.accept()
         QApplication.instance().quit()
 

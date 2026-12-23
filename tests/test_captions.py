@@ -73,17 +73,6 @@ class CaptionReviewFlagTests(unittest.TestCase):
         # Arabic and religious wording is still flagged for a person to check.
         self.assertEqual(review, [2, 3])
 
-    def test_editor_re_transcribe_splits_and_flags_without_a_model(self):
-        srt = (
-            "1\n00:00:00,000 --> 00:00:04,000\none two three four five six seven eight nine\n\n"
-            "2\n00:00:04,000 --> 00:00:05,000\nقال رسول الله\n"
-        )
-        with patch.object(clip_engine, "_ollama_chat_json") as local:
-            text, review = clip_engine.optimize_caption_srt(srt)
-        local.assert_not_called()
-        self.assertIn("one two three", text)
-        self.assertEqual(review, [len([b for b in text.strip().split("\n\n")])])
-
     def test_the_option_is_gone(self):
         from mwn_app import settings
 
@@ -91,7 +80,7 @@ class CaptionReviewFlagTests(unittest.TestCase):
         self.assertNotIn("caption_cleanup", settings.DEFAULTS)
         source = (Path(clip_engine.__file__).parent / "ui.py").read_text(encoding="utf-8")
         self.assertNotIn("AI caption cleanup", source)
-        self.assertNotIn("Re-transcribe & optimize", source)
+        self.assertNotIn("Re-transcribe", source)
 
 
 class PhraseStartTests(unittest.TestCase):

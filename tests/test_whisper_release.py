@@ -76,8 +76,7 @@ class WhisperReleaseTests(unittest.TestCase):
                                 "set `model = None` right before engine.release()",
                             )
                 del body
-        # 3 in clip re-transcription + 2 in the main job.
-        self.assertGreaterEqual(checked, 5)
+        self.assertGreaterEqual(checked, 2)
 
 
 if __name__ == "__main__":

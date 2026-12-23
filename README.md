@@ -22,7 +22,10 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 - **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
 - **Caption styles:** clean, professional styles in 111 tested colour combinations, or one classic white style.
 - **Find more clips** looks for moments that aren't clipped yet and adds them. It never deletes the clips you have.
-- **Edit** opens the video, trim controls and captions in one window, with a caption search.
+- **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct the captions, search them, or transcribe the clip again.
+- **Nasheeds:** a quiet nasheed can play under the speaker. You fill the library yourself, from **Setup → Nasheeds** or in the editor (**Edit → Sound → Add nasheeds**, sound files or a ZIP). The app sorts each one as Cheerful, Motivating, Calm or Reflective and picks a random one that suits what is said in the clip. This runs on your PC without AI, and you can pick another. Change a nasheed's tone under **Setup → Nasheeds**. New clips get one while **Add a nasheed** is ticked, on the Create page or under **Setup → Nasheeds**, where you also set its default volume.
+- **Nasheed library (Setup → Nasheeds):** Listen to each nasheed, change its tone, add files or delete one.
+- **Volumes:** the speaker and the nasheed each have their own. The nasheed starts well below the speaker and rises a little in pauses. It also plays under Arabic, including Qur'an recitation, so turn it off for clips where it doesn't belong.
 
 ### Posting
 
@@ -46,7 +49,7 @@ You need Windows 10 or 11, an internet connection and about 20 GB of free space.
    6. The local AI model `qwen3.5:4b` (about 3 GB)
    7. A final check that everything works
 3. The app opens when setup finishes. After that, start it with `MWN.vbs`.
-4. Open the **Setup** tab to connect ChatGPT (OpenAI charges for use) and the other optional services, choose which AI does each job, see this month's estimated cost, and check that everything on the PC works. See [ENVIRONMENT.md](ENVIRONMENT.md).
+4. Open the **Setup** tab to manage your nasheeds, connect ChatGPT (OpenAI charges for use) and the other optional services, choose which AI does each job, see this month's estimated cost, and check that everything on the PC works. See [ENVIRONMENT.md](ENVIRONMENT.md).
 
 Every step is required. If one fails, setup stops with a message; run `Install.bat` again and it skips the parts that are already done.
 
@@ -65,6 +68,7 @@ Transcription, clips chosen by the local model, captions, the clip editor, cover
 ## Where your data is
 
 - `projects/`: source videos, clips, captions and covers.
+- `nasheeds/`: your nasheed library. It is empty at first and never uploaded. Only add nasheeds you may use in your videos.
 - `outputs/transcripts/`: transcript files.
 - `runtime/`: Python, Ollama, the models, settings, temporary files and logs.
 

@@ -121,7 +121,7 @@ If you choose a specific language instead of Auto-detect, that choice is respect
   - **Longer on screen:** each caption stays on screen for at least 1 s where there is room, extending into the silence after it or borrowing up to 0.5 s from a long neighbour. It never runs past the clip end.
 - Measured on the 20 clips in this library, captions under 0.8 s fell from 22% to 8%. A few remain in very fast speech.
 - Saved or edited captions are never regrouped across cues; only a cue longer than 7 words is split within itself.
-- **No AI caption cleanup (removed in 2.8.20).** Clip captions keep Whisper's text; Arabic and religious wording is flagged for review. The Clip editor's button reads "Re-transcribe". The removed option (checkbox "AI caption cleanup (slower)", setting `"caption_cleanup"`) ran a local punctuation pass that rarely changed anything and took about 5 minutes per 5 clips. A saved setting is ignored. The notes below describe what it did.
+- **No AI caption cleanup (removed in 2.8.20).** Clip captions keep Whisper's text; Arabic and religious wording is flagged for review. The removed option (checkbox "AI caption cleanup (slower)", setting `"caption_cleanup"`) ran a local punctuation pass that rarely changed anything and took about 5 minutes per 5 clips. A saved setting is ignored. The notes below describe what it did.
 - (2.8.18–2.8.19) The cleanup ran after the clip analysis in batches of 12 captions, about 20–26 s each on the 4 GB GPU. Its progress first showed as "Analyzing transcript… 99% · Ollama qwen3.5:4b", which looked as if ChatGPT's analysis had fallen back to the local model.
 - (Until 2.8.19) When on, local caption cleanup only applied punctuation/capitalization edits that pass a word-for-word safety check. A cue is flagged for review only when it contains Arabic or religious wording, or when the model proposed an unsafe or uncertain edit; unchanged cues keep the Whisper text without a flag. Measured with `qwen3:4b`: 47 cues, 0 edits, 2 flags (religious wording), about 1 minute — with today's small models this step rarely changes text.
 - **No dots at the end of a burned-in caption (since 2.8.21).** A full stop, an ellipsis ("..." or "…") or an Arabic full stop at the end of a caption is not burned into the clip (`caption_styles.without_end_dots`), also when a closing quote or bracket follows. Question marks, exclamation marks, commas and dots inside a caption stay, and a caption that is only dots is not shown. This applies to every new clip and caption-editor re-render. The clip's `.srt` file keeps Whisper's punctuation.
@@ -157,10 +157,20 @@ If you choose a specific language instead of Auto-detect, that choice is respect
 
 The bundled `imageio-ffmpeg` binary is used for audio extraction, frame sampling, rendering, trimming, and posters. NVENC is used when a working NVIDIA encoder is detected; otherwise libx264. Caption files and working files go to short temporary folders under `runtime/temp` so Windows path limits are never reached.
 
+## Nasheeds and volumes (2.9.57)
+
+No AI and no network. `nasheeds.py` and `audio_mix.py` use FFmpeg and numpy.
+
+- **Tone of a nasheed.** Note starts per second and brightness say lively or quiet; major or minor says bright or grave. That gives Cheerful, Motivating, Calm or Reflective. A clear word in the title ("Happy", "Victory") decides (2.9.63); the sound only settles the rest. The user's own choice, made under Setup, Nasheeds, is kept.
+- **Tone of a clip.** Word lists for each tone are counted in the captions, and three times in the clip's summary. Words that nearly every lecture has ("community", "work") count half. No known word means Calm. A random nasheed of that tone is picked, first one that no other clip in the project uses; if there is none, the nearest tone.
+- **These are rules of thumb.** The middle point for lively or quiet comes from 18 real nasheeds (2.9.63); nobody has labelled them by ear, and pace alone separates the tones poorly. The clip words were tuned on the saved clips' captions.
+- **Volume.** Both are measured in LUFS. At the recommended 50% the nasheed is 18 dB below the speaker, at 100% 6 dB below. It rises 4 dB in pauses, loops with a crossfade, and fades in and out. A small dip around 2.6 kHz leaves room for the voice, and a limiter prevents clipping.
+- **Arabic.** The nasheed plays under Arabic too, including Qur'an, hadith and du'a (the option to silence it was removed in 2.9.65).
+
 ## Memory guidance (8 GB RAM systems)
 
 - Whisper and the local AI model never run at the same time: Ollama models are unloaded before Whisper loads, and Whisper is released before clip analysis.
 - **Clips per run (2.9.5):** the story request asks for up to 15 clips (`MAX_STORY_CLIPS`) and every one that passes the gates and the score cut-off is kept (`MAX_CLIPS_PER_RUN`); until 2.9.5 it was 6 asked, 5 kept. Later runs keep all existing clips and only add new ones.
-- **Create clips** and **Find more clips** (formerly Redo clips) in the studio run in their own worker process (`--extract-clips`), which never imports Whisper (`faster_whisper` or `ctranslate2`). They cannot start while a transcription or a caption-editor re-transcription is running. Each run is logged to `runtime/performance.log` with `"job": "create_clips"` or `"redo_clips"` and `"whisper_loaded"`.
+- **Create clips** and **Find more clips** (formerly Redo clips) in the studio run in their own worker process (`--extract-clips`), which never imports Whisper (`faster_whisper` or `ctranslate2`). They cannot start while a transcription is running. Each run is logged to `runtime/performance.log` with `"job": "create_clips"` or `"redo_clips"` and `"whisper_loaded"`.
 - `qwen3.5:4b` is the tested model (3.3 GB). On a 4 GB GPU about half of it runs in system memory, so clip analysis is somewhat slower than with the earlier `qwen3:4b`.
 - Close browsers and other heavy apps during transcription of long videos.

@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import caption_styles, chatgpt, jobs, story_clips
+from . import audio_mix, caption_styles, chatgpt, jobs, story_clips
 from .clip_context import (
     annotate_caption_entries,
     annotate_pronoun,
@@ -39,7 +39,7 @@ from .semantic_boundaries import (
     units_as_entries,
     validate_candidate,
 )
-from .settings import random_caption_styles_enabled
+from .settings import auto_nasheed_enabled, random_caption_styles_enabled
 from .utilities import caption_cues_for_range, limit_cue_words
 
 SRT_TIME = re.compile(
@@ -1877,32 +1877,6 @@ def _optimize_caption_entries(entries, progress_cb=None):
     return [dict(entry) for entry in entries], review
 
 
-def optimize_caption_srt(srt_text, progress_cb=None):
-    """Split existing cues to seven words and flag Arabic/religious wording for review."""
-    entries = []
-    for block in re.split(r"\n\s*\n", str(srt_text).strip()):
-        lines = block.splitlines()
-        time_line = next((line for line in lines if SRT_TIME.search(line)), None)
-        if not time_line:
-            continue
-        match = SRT_TIME.search(time_line)
-        text_index = lines.index(time_line) + 1
-        text = " ".join(line.strip() for line in lines[text_index:] if line.strip())
-        if text:
-            entries.append(
-                {"start": _seconds(match, "s"), "end": _seconds(match, "e"), "text": text}
-            )
-    if not entries:
-        raise RuntimeError("This SRT has no valid caption cues to optimize.")
-    entries = limit_cue_words(entries, max_words=7)
-    optimized, review = _optimize_caption_entries(entries, progress_cb)
-    blocks = [
-        f"{index}\n{_srt_timestamp(cue['start'])} --> {_srt_timestamp(cue['end'])}\n{cue['text']}"
-        for index, cue in enumerate(optimized, 1)
-    ]
-    return "\n\n".join(blocks) + "\n", review
-
-
 def trim_caption_srt(srt_text, trim_start, trim_end):
     """Keep only cues inside a clip-relative trim and shift them back to zero."""
     left_bound, right_bound = float(trim_start), float(trim_end)
@@ -1927,6 +1901,34 @@ def trim_caption_srt(srt_text, trim_start, trim_end):
         for index, cue in enumerate(entries, 1)
     ]
     return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def cut_caption_srt(srt_text, ranges):
+    """The captions of the kept ``ranges``, moved onto the shorter timeline (2.9.57).
+
+    A caption with a cut inside it stays one caption over what is left of it.
+    """
+    entries, offset = [], 0.0
+    for left, right in ranges:
+        for match in re.finditer(r"[^\n](?:[^\n]|\n(?!\s*\n))*", str(srt_text)):
+            timing = SRT_TIME.search(match.group(0))
+            if not timing:
+                continue
+            text = " ".join(match.group(0)[timing.end() :].split())
+            start, end = max(left, _seconds(timing, "s")), min(right, _seconds(timing, "e"))
+            if not text or end - start <= 0.01:
+                continue
+            start, end = start - left + offset, end - left + offset
+            if entries and entries[-1]["cue"] == match.start() and start - entries[-1]["end"] < 0.05:
+                entries[-1]["end"] = end
+            else:
+                entries.append({"cue": match.start(), "start": start, "end": end, "text": text})
+        offset += right - left
+    entries = limit_cue_words(entries, max_words=7)
+    return "".join(
+        f"{index}\n{_srt_timestamp(cue['start'])} --> {_srt_timestamp(cue['end'])}\n{cue['text']}\n\n"
+        for index, cue in enumerate(entries, 1)
+    ).rstrip("\n") + ("\n" if entries else "")
 
 
 def _sentences(text):
@@ -2622,6 +2624,31 @@ def trimmed_clip(clip, left, right):
     return updated
 
 
+def cut_clip(clip, ranges):
+    """A copy of ``clip`` that plays only ``ranges`` (its own seconds, in order).
+
+    One range is a trim. More make it a stitched clip, like the ones ChatGPT
+    stitches, so later edits and renders treat it the same (2.9.57).
+    """
+    if len(ranges) == 1:
+        updated = trimmed_clip(clip, *ranges[0])
+    else:
+        timeline, parts = clip_timeline(clip), []
+        for left, right in ranges:
+            for part in trim_timeline(timeline, left, right):
+                if parts and abs(part["start"] - parts[-1]["end"]) < 0.002:
+                    parts[-1]["end"] = part["end"]
+                else:
+                    parts.append(part)
+        updated = {**clip, "start": parts[0]["start"], "end": parts[-1]["end"]}
+        updated["segments"] = parts if len(parts) > 1 else []
+        updated["duration"] = timeline_duration(parts)
+        updated["caption_review"] = []
+    # Saved as an empty list, so an earlier list is really replaced.
+    updated.setdefault("segments", [])
+    return updated
+
+
 def clip_output_duration(clip):
     """Length of the rendered clip in seconds (the parts added up when stitched)."""
     if clip.get("segments"):
@@ -3084,6 +3111,8 @@ def rerender_clip(
         )
         if working_video.exists():
             os.replace(working_video, clip_path)
+            # The new file has only the speaker's sound; the caller mixes again.
+            audio_mix.forget_speech(clip_path)
         if working_srt.exists():
             os.replace(working_srt, srt_path)
         if result and Path(result).exists():
@@ -3133,19 +3162,62 @@ def _style_history(clip):
     return history[-STYLE_HISTORY_LENGTH:]
 
 
+def _cut_filters(ranges, audio_input):
+    """FFmpeg filters that keep ``ranges`` of a finished clip and join them."""
+    lines, inputs = [], ""
+    for number, (left, right) in enumerate(ranges):
+        fade = min(JOIN_FADE_SECONDS, (right - left) / 4)
+        lines.append(
+            f"[0:v]trim=start={left:.3f}:end={right:.3f},setpts=PTS-STARTPTS[v{number}]"
+        )
+        inputs += f"[v{number}]"
+        if audio_input is not None:
+            lines.append(
+                f"[{audio_input}:a]atrim=start={left:.3f}:end={right:.3f},asetpts=PTS-STARTPTS,"
+                f"afade=t=in:st=0:d={fade:.3f},"
+                f"afade=t=out:st={right - left - fade:.3f}:d={fade:.3f}[a{number}]"
+            )
+            inputs += f"[a{number}]"
+    with_audio = audio_input is not None
+    lines.append(
+        f"{inputs}concat=n={len(ranges)}:v=1:a={int(with_audio)}[v]" + ("[a]" * with_audio)
+    )
+    return ";".join(lines)
+
+
 def trim_rendered_clip(
-    clip, trim_start, trim_end, progress_cb=None, cancel_event=None, process_cb=None
+    clip,
+    trim_start,
+    trim_end,
+    progress_cb=None,
+    cancel_event=None,
+    process_cb=None,
+    ranges=None,
 ):
-    """Trim the already-captioned 9:16 clip, preserving its framing and captions."""
+    """Trim the already-captioned 9:16 clip, preserving its framing and captions.
+
+    With more than one of ``ranges`` (2.9.57) the parts between them are cut
+    out too. The result has only the speaker's sound, without a nasheed.
+    """
     if progress_cb:
         progress_cb(0.01)
     from imageio_ffmpeg import get_ffmpeg_exe
 
     clip_path = Path(clip["path"])
-    duration = float(trim_end) - float(trim_start)
-    if trim_start < 0 or duration < 1:
+    ranges = [(float(left), float(right)) for left, right in ranges or [(trim_start, trim_end)]]
+    duration = sum(right - left for left, right in ranges)
+    if ranges[0][0] < 0 or duration < 1:
         raise ValueError("Choose a trim range that is at least one second long.")
     ffmpeg = get_ffmpeg_exe()
+    speech = audio_mix.speech_source(clip_path)
+    own_sound = speech == clip_path
+    seek = ["-ss", f"{ranges[0][0]:.3f}"] if len(ranges) == 1 else []
+    if len(ranges) == 1:
+        chosen = ["-map", "0:v:0", "-map", "0:a?" if own_sound else "1:a:0"]
+    else:
+        audio_input = 1 if not own_sound else 0 if _has_audio_stream(ffmpeg, clip_path) else None
+        chosen = ["-filter_complex", _cut_filters(ranges, audio_input), "-map", "[v]"]
+        chosen += ["-map", "[a]"] if audio_input is not None else []
     temp_video = clip_path.with_name(clip_path.stem + ".trim-working.mp4")
     poster = (
         Path(clip["poster"])
@@ -3184,16 +3256,13 @@ def trim_rendered_clip(
             "-loglevel",
             "error",
             "-y",
-            "-ss",
-            f"{float(trim_start):.3f}",
+            *seek,
             "-i",
             str(clip_path),
+            *([] if own_sound else [*seek, "-i", str(speech)]),
             "-t",
             f"{duration:.3f}",
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a?",
+            *chosen,
             "-c:v",
             "libx264",
             "-preset",
@@ -3299,6 +3368,7 @@ def trim_rendered_clip(
             raise RuntimeError(detail or "Could not refresh the clip preview image.")
 
         os.replace(temp_video, clip_path)
+        audio_mix.forget_speech(clip_path)
         if temp_poster.exists():
             os.replace(temp_poster, poster)
             clip["poster"] = str(poster)
@@ -3642,6 +3712,12 @@ def create_instagram_clips(
         and str(clip["caption_style_seed"]) != caption_styles.CLASSIC_SEED
     ]
 
+    used_nasheeds = [
+        clip["sound"]["nasheed"]
+        for clip in existing_clips
+        if isinstance(clip.get("sound"), dict) and clip["sound"].get("nasheed")
+    ]
+
     # No post copy and no cover is made here (2.9.6, user decision 2026-12-03):
     # ChatGPT writes them only when the user presses "Post text" or "Cover" on
     # a clip they have decided to publish.
@@ -3743,6 +3819,14 @@ def create_instagram_clips(
                 "boundary_validation": window.get("boundary_validation", {}),
                 "caption_review": window["caption_review"],
             }
+            if auto_nasheed_enabled():
+                try:
+                    audio_mix.auto_nasheed(clip_record, used_nasheeds)
+                    if clip_record.get("sound"):
+                        used_nasheeds.append(clip_record["sound"]["nasheed"])
+                except Exception as exc:
+                    # The clip itself is fine: keep it, without a nasheed.
+                    errors.append(f"Clip {index} was made without a nasheed: {exc}")
             created.append(clip_record)
         render_elapsed += time.monotonic() - render_started
         completed_seconds += render_seconds[index - 1]

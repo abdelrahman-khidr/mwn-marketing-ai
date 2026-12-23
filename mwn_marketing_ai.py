@@ -32,7 +32,6 @@ from mwn_app.transcription import (
     ensure_model,
     model_ready,
     run_job,
-    transcribe_clip_window,
 )
 from mwn_app.utilities import (
     Cancelled,
@@ -73,7 +72,6 @@ __all__ = [
     "hms",
     "model_ready",
     "ensure_model",
-    "transcribe_clip_window",
     "run_job",
     "Engine",
 ]

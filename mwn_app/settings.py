@@ -20,6 +20,10 @@ DEFAULTS: dict[str, Any] = {
     # Each new clip gets a random, readable caption look (color, font, outline,
     # box/glow/shadow, spoken-word highlight). Off = the classic white style.
     "random_caption_styles": True,
+    # New clips get a matching nasheed when the library has any (2.9.57).
+    "auto_nasheed": True,
+    # How loud that nasheed is, 5 to 100 (2.9.69). 50 is the recommended level.
+    "nasheed_volume": 50,
     # Interface colors: "dark" (original) or "light" (white with the logo's blue).
     "theme": "dark",
     # The Setup tab's last test of each service: state, text, date and a short
@@ -58,6 +62,17 @@ def current_theme() -> str:
 
     theme = str(load_settings().get("theme") or "dark")
     return theme if theme in THEMES else "dark"
+
+
+def auto_nasheed_enabled() -> bool:
+    return bool(load_settings().get("auto_nasheed", True))
+
+
+def default_nasheed_volume() -> int:
+    try:
+        return max(5, min(100, int(load_settings()["nasheed_volume"])))
+    except (TypeError, ValueError):
+        return DEFAULTS["nasheed_volume"]
 
 
 def random_caption_styles_enabled() -> bool:
