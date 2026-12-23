@@ -300,8 +300,32 @@ class CueEventTests(unittest.TestCase):
         events = cs.cue_events(style, "قال رسول الله", 0, 2000)
         self.assertEqual(len(events), 1)
         text = events[0][3]
-        self.assertIn("\\fnSegoe UI", text)
+        # Arial's vowel marks are slanted; Segoe UI draws them as flat dashes.
+        self.assertIn("\\fnArial", text)
         self.assertTrue(text.endswith("}قال رسول الله"))  # one tag block, then plain text
+
+    def test_every_style_draws_arabic_words_in_the_same_bold_font(self):
+        for seed in range(60):
+            style = cs.generate_style(seed)
+            text = cs.cue_events(style, "بِسْمِ اللَّهِ", 0, 1000)[-1][3]
+            self.assertIn("\\fnArial", text)
+            self.assertTrue(style.bold or "\\b1" in text)
+
+    def test_arabic_punctuation_is_kept_on_the_left(self):
+        def shown(text):
+            return cs.cue_events(self._style(), text, 0, 1000)[-1][3].split("}")[-1]
+
+        self.assertEqual(shown("بالنيات،"), "\u200fبالنيات،\u200f")
+        self.assertEqual(shown("الله أحد"), "الله أحد")
+        self.assertEqual(shown("said الله أحد,"), "said الله أحد,")
+
+    def test_lines_with_vowel_marks_get_more_space(self):
+        style = self._style()
+        marked = "إِنَّمَا الأَعْمَالُ بِالنِّيَّاتِ وَإِنَّمَا لِكُلِّ امْرِئٍ مَا نَوَى"
+        plain = cs.ARABIC_MARK_RE.sub("", marked)
+        gap = round(cs.CAPTION_FONT_SIZE * 0.2)
+        self.assertIn(f"\\N{{\\fs{2 * gap}}}\\N", cs.cue_events(style, marked, 0, 1000)[-1][3])
+        self.assertNotIn(f"\\fs{2 * gap}}}", cs.cue_events(style, plain, 0, 1000)[-1][3])
 
     def test_uppercase_applies_to_latin_text(self):
         style = self._style(uppercase=True, word_highlight=False, keyword_color=False)

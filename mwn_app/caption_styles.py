@@ -22,8 +22,9 @@ must pass ``style_problems()`` (enforced, and covered by tests):
   contain Arabic: splitting an Arabic run into tagged pieces can break letter
   joining and right-to-left order in libass.
 * Fonts are Windows-shipped files from ``C:\\Windows\\Fonts`` (the folder the
-  ``subtitles`` filter already loads). Arabic cues always switch to Segoe UI,
-  which has Arabic glyphs; display fonts like Impact do not.
+  ``subtitles`` filter already loads). Arabic cues always switch to Arial
+  Bold: its vowel marks are slanted as in print, where Segoe UI draws them as
+  flat dashes (2.9.80). Display fonts like Impact have no Arabic at all.
 """
 
 from __future__ import annotations
@@ -232,7 +233,10 @@ CONFIG: dict[str, Any] = {
         "glow": ["Segoe UI", "Bahnschrift", "Trebuchet MS"],
         "heavy_shadow": ["Segoe UI", "Bahnschrift", "Trebuchet MS"],
     },
-    "arabic_font": "Segoe UI",
+    "arabic_font": "Arial",
+    # For a sign such as \ufdfa inside an English caption, so its words keep
+    # the look of the other captions.
+    "sign_font": "Segoe UI",
     # Outline thickness as a fraction of font size (non-box looks).
     "outline_ratio": (0.06, 0.09),
     # Chance (0-1) that each extra is switched on for a clip. At most
@@ -1021,6 +1025,13 @@ def backdrop_color(style: CaptionStyle) -> str:
 # ---------------------------------------------------------------------------
 # ASS output
 # ---------------------------------------------------------------------------
+# Arabic letters and vowel marks, without one-character signs such as \ufdfa.
+ARABIC_WORD_RE = re.compile(r"[\u0620-\u065f\u066e-\u06d3\u0750-\u077f\u08a0-\u08ff]")
+
+ARABIC_MARK_RE = re.compile(r"[\u064b-\u065f\u0670]")
+RIGHT_TO_LEFT = "\u200f"  # invisible; punctuation next to it reads right to left
+
+
 def has_arabic(text: str) -> bool:
     return bool(ARABIC_RE.search(text))
 
@@ -1038,20 +1049,49 @@ def _word_spans(words: list[str], start_ms: int, end_ms: int) -> list[tuple[int,
     return spans
 
 
+def caption_font(style: CaptionStyle, text: str) -> str:
+    """The font a caption is drawn in: Arabic words always get the Arabic font."""
+    if ARABIC_WORD_RE.search(text):
+        return CONFIG["arabic_font"]
+    return CONFIG["sign_font"] if has_arabic(text) else style.fontname
+
+
+def _line_gap(text: str, fontsize: int) -> int:
+    """Extra space between lines with vowel marks, which reach above and below
+    the letters: without it a kasra touches the shadda of the line under it."""
+    return round(fontsize * 0.2) if ARABIC_MARK_RE.search(text) else 0
+
+
+def _arabic_lines(words: list[str], breaks: set[int], fontsize: int) -> str:
+    """The caption's text with punctuation on the correct side of Arabic lines."""
+    starts = [0, *sorted(breaks), len(words)]
+    lines = []
+    for first, last in zip(starts, starts[1:]):
+        line = " ".join(words[first:last])
+        only_arabic = ARABIC_WORD_RE.search(line) and not re.search(r"[A-Za-z\u00c0-\u024f]", line)
+        if only_arabic and not (ARABIC_WORD_RE.match(line[0]) and ARABIC_WORD_RE.match(line[-1])):
+            line = RIGHT_TO_LEFT + line + RIGHT_TO_LEFT
+        lines.append(line)
+    gap = _line_gap(" ".join(words), fontsize)
+    # An empty line is half as high as its font size.
+    return (f"\\N{{\\fs{2 * gap}}}\\N{{\\fs{fontsize}}}" if gap else "\\N").join(lines)
+
+
 def _text_fontsize(style: CaptionStyle, arabic: bool) -> int:
-    """Arabic lines switch to the Arabic font, so they get that font's readable size."""
-    if arabic and style.fontname != CONFIG["arabic_font"]:
-        return arabic_fontsize()
-    return style.fontsize
+    """Arabic lines use the fixed caption size, whatever the style's own size is."""
+    return arabic_fontsize() if arabic else style.fontsize
 
 
-def _base_tags(style: CaptionStyle, arabic: bool) -> str:
+def _base_tags(style: CaptionStyle, text: str) -> str:
     """Static placement/look tags. No animation: captions appear and disappear
     instantly; only the spoken-word highlight changes during a cue."""
     # Bottom-centre anchor: extra lines push the caption up, never into Reel UI.
     tags = [f"\\an2\\pos(540,{style.bottom_y})"]
-    if arabic and style.fontname != CONFIG["arabic_font"]:
-        tags.append(f"\\fn{CONFIG['arabic_font']}")
+    arabic, fontname = has_arabic(text), caption_font(style, text)
+    if fontname != style.fontname:
+        tags.append(f"\\fn{fontname}")
+    if arabic and not style.bold:
+        tags.append("\\b1")
     if arabic and _text_fontsize(style, arabic) != style.fontsize:
         tags.append(f"\\fs{_text_fontsize(style, arabic)}")
     if style.edge_blur:
@@ -1068,6 +1108,7 @@ def _base_tags(style: CaptionStyle, arabic: bool) -> str:
 # text, sized from the text measured with the same Windows font files.
 FONT_FILES = {
     "Segoe UI": "segoeuib.ttf",  # bold, as rendered
+    "Arial": "arialbd.ttf",
     "Segoe UI Black": "seguibl.ttf",
     "Arial Black": "ariblk.ttf",
     "Impact": "impact.ttf",
@@ -1233,7 +1274,7 @@ def caption_lines(style: CaptionStyle, words: list[str], arabic: bool) -> list[l
     wrap each word-highlight event on its own, and the larger highlighted
     word moved the breaks mid-sentence.
     """
-    fontname = CONFIG["arabic_font"] if arabic else style.fontname
+    fontname = caption_font(style, " ".join(words))
     return wrap_words(words, fontname, _text_fontsize(style, arabic), _wrap_width(style))
 
 
@@ -1257,7 +1298,10 @@ def caption_line_count(style: CaptionStyle, words: list[str]) -> int:
 
 
 def caption_block_height(style: CaptionStyle, lines: int, arabic: bool = False) -> int:
-    return lines * _text_fontsize(style, arabic) + _block_padding(style, arabic)
+    fontsize = _text_fontsize(style, arabic)
+    # Counted for every Arabic caption, with or without vowel marks.
+    gaps = (lines - 1) * round(fontsize * 0.2) if arabic else 0
+    return lines * fontsize + gaps + _block_padding(style, arabic)
 
 
 def max_caption_lines(style: CaptionStyle, face_bottom_px: float | None) -> int:
@@ -1359,7 +1403,7 @@ def split_cues_to_fit(
 
 def _box_layout(style: CaptionStyle, words: list[str], arabic: bool):
     """Line breaks (indices of words starting a line) and the box drawing event text."""
-    fontname = CONFIG["arabic_font"] if arabic else style.fontname
+    fontname = caption_font(style, " ".join(words))
     fontsize = _text_fontsize(style, arabic)
     pad_x = max(12, int(style.outline) + 8)
     pad_y = max(8, int(style.outline * 0.6) + 4)
@@ -1370,7 +1414,8 @@ def _box_layout(style: CaptionStyle, words: list[str], arabic: bool):
     # Arabic vowel marks (tashkeel) sit above the normal letter height; give
     # them extra room at the top so they never touch the edge.
     extra_top = round(fontsize * 0.15) if arabic else 0
-    height = round(len(lines) * fontsize + 2 * pad_y + extra_top)
+    gaps = (len(lines) - 1) * _line_gap(" ".join(words), fontsize)
+    height = round(len(lines) * fontsize + gaps + 2 * pad_y + extra_top)
     left = round(540 - width / 2)
     top = round(style.bottom_y + pad_y - height)
     r = min(BOX_RADIUS, height // 2, width // 2)
@@ -1445,14 +1490,17 @@ def cue_events(
     # drawn rectangle matches the text exactly.
     breaks: set[int] = set()
     box_drawing = ""
-    tags = _base_tags(style, arabic)
+    tags = _base_tags(style, text)
     if words:
         if style.look == "box":
             breaks, box_drawing = _box_layout(style, words, arabic)
         else:
             breaks = _breaks(caption_lines(style, words, arabic))
         tags += "\\q2"
-    plain = _join(words, breaks) if words else text
+    if arabic and words:
+        plain = _arabic_lines(words, breaks, _text_fontsize(style, arabic))
+    else:
+        plain = _join(words, breaks) if words else text
 
     if per_word and style.word_highlight and style.accent_color:
         segments = [

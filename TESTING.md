@@ -14,7 +14,7 @@ $python = ".\runtime\python\python.exe"
 & $python -m mypy
 ```
 
-The suite (493 tests) takes about a minute and covers:
+The suite (496 tests) takes about a minute and covers:
 - the main window's look (`tests/test_themes.py`): readable colours in both themes, no colour codes in the window code, smooth round shapes, the moon and sun, and long text cut to one line;
 - the Setup tab (`tests/test_setup.py`, 2.9.53; services faked, network blocked, keys saved under a test name and removed): saving, replacing and removing keys, keys from Windows, pasted-key mistakes, the free tests, card states, Instagram renewal and the health check;
 - cuts, nasheeds and volumes (`tests/test_nasheeds_and_cuts.py`, 2.9.57; synthetic sounds and a small test video): split, cut, put back, undo; captions and source parts after a cut; tone of a sound and of a clip; picking; ZIP import; the level below the speaker; changing and removing a nasheed without mixing twice; a missing nasheed leaving the clip unchanged; the editor not freezing while it waits for the app; the sound file for listening;

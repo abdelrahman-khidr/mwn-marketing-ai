@@ -144,7 +144,7 @@ If you choose a specific language instead of Auto-detect, that choice is respect
 - **Until 2.9.27: one large caption size by letter height (2.8.14).** Every caption style was sized by measured letter height, not by a font size drawn from a range (`caption_styles.readable_fontsize`).
   - Mixed-case captions show 40 px lowercase letters on the 1080×1920 video (`CAPTION_X_HEIGHT`). ALL CAPS captions show 56 px capitals (`CAPTION_CAP_HEIGHT`), the same as the capitals of mixed-case captions.
   - This gives size 107 for Segoe UI and Segoe UI Black, 110 for Arial Black, 75 for Impact (87 in ALL CAPS), 79 for Bahnschrift and 89 for Trebuchet MS.
-  - Arabic lines use Segoe UI at its own readable size; its Arabic letter body measures the same height as its Latin lowercase.
+  - Arabic captions use Arial Bold in every style (2.9.80): its vowel marks are slanted as in print, where Segoe UI draws flat dashes. Lines with vowel marks get 20% more space between them, and punctuation is kept on the left side of an Arabic line. An English caption with only a sign such as ﷺ keeps Segoe UI.
   - Before: lowercase letters ranged from 21 px (Arial Black at 58) to 47 px (Impact at 88) between clips.
   - Why 40 px: on the narrowest common phone (360 CSS px wide, so 3 video pixels per CSS pixel), it matches about 27 px text, above WCAG's 24 px (18 pt) "large text".
   - The fallback renderer used without libass uses the same size and no longer shrinks long cues to 30 px.
