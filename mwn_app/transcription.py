@@ -12,6 +12,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
@@ -33,6 +34,7 @@ from .config import (
 )
 from .semantic_boundaries import transcript_payload
 from .spoken_language import repair_transliterated_segments
+from .progress import Progress
 from .utilities import (
     Cancelled,
     caption_cues,
@@ -537,6 +539,24 @@ def multilingual_options() -> dict[str, Any]:
     except Exception:
         pass
     return {}
+
+
+@contextmanager
+def estimated_bar(seconds):
+    """Move the bar by time during work that cannot report its own percentage."""
+    estimate, stop = Progress(seconds), threading.Event()
+
+    def move():
+        while not stop.wait(0.5):
+            emit("bar", estimate.value())
+
+    mover = threading.Thread(target=move, daemon=True)
+    mover.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        mover.join()
 
 
 def extract_speech_wav(source, destination, duration=None, progress_cb=None) -> Path:
@@ -1116,13 +1136,18 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
         emit("phase", 2)
         emit("bar", 0)
         emit("status", "Preparing audio...")
+
+        def preparing(fraction):
+            emit("bar", fraction * 100)
+            emit("status", f"Preparing audio... {fraction:.0%}")
+
         transcription_started = time.monotonic()
         try:
             speech_wav = extract_speech_wav(
                 audio_path,
                 TEMP_DIR / f"{safe_name(str(vid))}-speech.wav",
                 duration,
-                lambda fraction: emit("status", f"Preparing audio... {fraction:.0%}"),
+                preparing,
             )
         except Exception as extraction_error:
             # Whisper can still read the downloaded file directly; only the
@@ -1156,7 +1181,9 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
             cfg = cfgs[idx]
             last = idx == len(cfgs) - 1
             try:
-                model = engine.load(cfg, lambda m: emit("status", m))
+                emit("bar", 0)
+                with estimated_bar(20):
+                    model = engine.load(cfg, lambda m: emit("status", m))
                 emit("device", cfg["label"])
                 emit("bar", 0)
                 emit("status", f'Transcribing "{title}" on {cfg["label"]}...')
@@ -1192,15 +1219,18 @@ def run_job(url, lang, task, make_clips=False, allow_longer=False):
             # Rewrite Arabic sentences that came out as Latin transliteration
             # or invented English; reads only those sentences' audio from disk.
             language_started = time.monotonic()
+
+            def checking(done, total):
+                emit("bar", 100 * done / max(1, total))
+                emit("status", f"Checking spoken language of sentences ({done}/{total})…")
+
             try:
                 repaired = repair_transliterated_segments(
                     model,
                     segments,
                     lambda first, last: read_wav_slice(speech_wav, first, last),
                     cfg["beam"],
-                    lambda done, total: emit(
-                        "status", f"Checking spoken language of sentences ({done}/{total})…"
-                    ),
+                    checking,
                 )
                 if repaired:
                     emit("status", f"Rewrote {repaired} sentence(s) in their spoken language.")

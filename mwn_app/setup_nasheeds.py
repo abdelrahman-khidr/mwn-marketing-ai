@@ -9,6 +9,7 @@ from tkinter import filedialog
 
 from . import audio_mix, nasheeds
 from .config import APP_NAME
+from .progress import Progress
 from .settings import default_nasheed_volume, save_settings
 
 PREVIEW_SECONDS = 90
@@ -300,11 +301,18 @@ class NasheedsSection:
             return
         self.busy = True
         self.add_button.set_state(False)
-        self._say("Adding the nasheeds and listening to their tone…")
+        progress = Progress(4)  # seconds for one nasheed
+
+        def show_percent():
+            if self.busy and self.note.winfo_exists():
+                self._say(f"Adding the nasheeds and listening to their tone… {progress.value()}%")
+                self.note.after(250, show_percent)
+
+        show_percent()
 
         def work():
             try:
-                result = nasheeds.add(paths)
+                result = nasheeds.add(paths, progress.report)
                 failed = result["failed"]
                 text = f"Added {len(result['added'])} to your library."
                 if failed:

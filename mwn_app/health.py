@@ -204,10 +204,14 @@ CHECKS = (
 )
 
 
-def run() -> list[Check]:
-    """Every check. One that fails itself is reported, and the rest still run."""
-    results = []
+def run(progress=None) -> list[Check]:
+    """Every check. One that fails itself is reported, and the rest still run.
+
+    ``progress(done, total)`` is called after each one."""
+    results: list[Check] = []
     for title, check in CHECKS:
+        if progress:
+            progress(len(results), len(CHECKS))
         try:
             results.append(check())
         except Exception as exc:

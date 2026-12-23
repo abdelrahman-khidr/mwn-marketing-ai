@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from . import connections, health, keys
 from .config import APP_NAME, PROJECT_DIR
+from .progress import Progress
 from .setup_jobs import JobsSection, SpendingSection
 from .setup_nasheeds import NasheedsSection
 
@@ -216,9 +217,8 @@ class SetupPage:
             busy = item.id in self.testing
             in_app = any(keys.source(name) == "app" for name in item.names)
             in_windows = any(keys.source(name) == "windows" for name in item.names)
-            card.chip.set(
-                "Testing…" if busy else state.label, k.DIM if busy else colors[state.state]
-            )
+            if not busy:  # while testing, the chip shows the percentage
+                card.chip.set(state.label, colors[state.state])
             detail = state.detail
             if in_windows and state.state != "off":
                 detail += " This key is set in Windows; one you add here is used instead."
@@ -242,7 +242,8 @@ class SetupPage:
         k = self.kit
         states = [connections.status(item.id).state for item in connections.SERVICES]
         if self.checks is None:
-            self.overall.set("Checking…", k.DIM)
+            if not self.checking:  # otherwise the percentage is there
+                self.overall.set("Not checked yet", k.DIM)
             return
         wrong = states.count("bad") + states.count("warn")
         wrong += sum(check.state != "ok" for check in self.checks)
@@ -269,6 +270,16 @@ class SetupPage:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _show_percent(self, progress, show, running):
+        """Call ``show(percent)`` four times a second while ``running()``."""
+
+        def tick():
+            if self.page.winfo_exists() and running():
+                show(progress.value())
+                self.page.after(250, tick)
+
+        tick()
+
     def test(self, service_id):
         keys.refresh()
         self.testing.add(service_id)
@@ -282,6 +293,12 @@ class SetupPage:
             )
             self.refresh()
 
+        chip = self.cards[service_id].chip
+        self._show_percent(
+            Progress(3),
+            lambda percent: chip.set(f"Testing… {percent}%", self.kit.DIM),
+            lambda: service_id in self.testing,
+        )
         self._in_background(lambda: connections.test(service_id), done)
 
     def remove(self, service_id):
@@ -400,9 +417,17 @@ class SetupPage:
                 message.configure(text=str(exc), fg=k.ERR)
                 return
             go.set_state(False)
-            message.configure(text=f"Asking {item.title} (free)…", fg=k.MUTED)
+            asking = [True]
+            self._show_percent(
+                Progress(3),
+                lambda percent: message.configure(
+                    text=f"Asking {item.title} (free)… {percent}%", fg=k.MUTED
+                ),
+                lambda: asking[0] and d.winfo_exists(),
+            )
 
             def done(result, error):
+                asking[0] = False
                 if not d.winfo_exists():
                     return  # cancelled meanwhile: nothing is saved
                 go.set_state(True)
@@ -451,20 +476,32 @@ class SetupPage:
             self.checks = result or [
                 health.Check("all", "Health check", "warn", f"It did not finish ({error}).")
             ]
+            self.again.set_text("Check again")
             self.again.set_state(True)
             self._draw_health()
             self._draw_overall()
 
-        self._in_background(health.run, done)
+        progress = Progress(1)
+
+        def show(percent):
+            text = f"Checking… {percent}%"
+            self.again.set_text(text)
+            if self.checks is None:
+                self.overall.set(text, self.kit.DIM)
+                self.check_label.configure(text=text)
+
+        self._show_percent(progress, show, lambda: self.checking)
+        self._in_background(lambda: health.run(progress.report), done)
 
     def _draw_health(self):
         k, tk = self.kit, self.kit.tk
         for child in self.health_box.winfo_children():
             child.destroy()
         if self.checks is None:
-            tk.Label(
-                self.health_box, text="Checking…", bg=k.SURF, fg=k.MUTED, font=(k.SANS, 10)
-            ).pack(anchor="w", pady=k.px(8))
+            self.check_label = tk.Label(
+                self.health_box, text="Not checked yet", bg=k.SURF, fg=k.MUTED, font=(k.SANS, 10)
+            )
+            self.check_label.pack(anchor="w", pady=k.px(8))
             return
         colors = {"ok": k.OK, "warn": k.WARN, "bad": k.ERR}
         for index, check in enumerate(self.checks):
@@ -488,16 +525,23 @@ class SetupPage:
             ).pack(side="left")
             if check.fix:
                 working = check.fix == "update" and self.updating
-                k.Btn(
+                button = k.Btn(
                     row,
-                    "Updating…" if working else check.fix_label,
+                    "Updating… 0%" if working else check.fix_label,
                     lambda chosen=check.fix: self.fix(chosen),
                     "ghost" if check.state == "ok" else "secondary",
                     padx=12,
                     height=30,
                     parent_bg=k.SURF,
                     enabled=not working,
-                ).pack(side="right", padx=(k.px(8), 0))
+                )
+                button.pack(side="right", padx=(k.px(8), 0))
+                if working:
+                    self._show_percent(
+                        self.update_progress,
+                        lambda percent, made=button: made.set_text(f"Updating… {percent}%"),
+                        lambda made=button: self.updating and made.winfo_exists(),
+                    )
             text = tk.Label(
                 row,
                 text=check.text,
@@ -521,6 +565,7 @@ class SetupPage:
             self.kit.alert("Wait for the current work to finish, then try again.", "info")
         elif kind == "update":
             self.updating = True
+            self.update_progress = Progress(25)
             self._draw_health()
 
             def updated():

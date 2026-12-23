@@ -29,6 +29,7 @@ from .config import (
     TASKS,
     YT_RE,
 )
+from .progress import Progress
 from .settings import (
     auto_nasheed_enabled,
     current_theme,
@@ -85,9 +86,29 @@ def card_post_preview(text):
 
 
 def cover_export_path(clip_path):
-    """Where "Save cover" puts a clip's cover: next to the clip, named after it."""
+    """Where a clip's cover is saved: next to the clip, named after it."""
     clip = Path(clip_path)
     return clip.with_name(f"{clip.stem} - cover.png")
+
+
+def save_cover_beside_clip(cover, clip_path):
+    """Copy a clip's cover next to the clip (2.9.77) and return where it is.
+
+    Nothing is written when the saved image is already this cover or a newer
+    file, such as one the user edited. Without the clip there is nothing to do.
+    """
+    cover, target = Path(cover), cover_export_path(clip_path)
+    if not cover.is_file() or not Path(clip_path).is_file():
+        return None
+    if target.is_file() and target.stat().st_mtime >= cover.stat().st_mtime - 2:
+        return target
+    part = target.with_name(target.name + ".part")
+    try:
+        shutil.copy2(cover, part)
+        os.replace(part, target)
+    finally:
+        part.unlink(missing_ok=True)
+    return target
 
 
 STUDIO_NAME = "Clip / Transcription Studio"
@@ -1186,41 +1207,60 @@ def _run_window(restore=None):
                 length=px(260),
                 style="Dark.Horizontal.TProgressbar",
             )
+            cover_percent = tk.Label(
+                gallery_meta, text="", bg=BG, fg=ACCENT_H, font=(SEMI, 9), width=5, anchor="w"
+            )
             cover_status = ui.OneLine(gallery_meta, bg=BG)
             cover_status.pack(side="left", fill="x", expand=True)
             change_tasks = {}
-            spinner_active = [False]
+            change_timer = [None]
 
             def refresh_change_progress():
+                change_timer[0] = None
                 if not win.winfo_exists():
                     return
-                active = list(change_tasks.values())
+                active = [task for task in change_tasks.values() if not task["done"]]
                 if not active:
-                    cover_progress.stop()
-                    spinner_active[0] = False
-                    cover_progress.configure(mode="determinate", value=0)
+                    change_tasks.clear()
                     cover_progress.pack_forget()
+                    cover_percent.pack_forget()
+                    cover_progress.configure(value=0)
                     return
+                # Work that has finished counts as 100 until the rest is done too,
+                # so the percentage does not fall when one of two jobs ends.
+                values = [
+                    100
+                    if task["done"]
+                    else task["estimate"].value()
+                    if task["estimate"]
+                    else task["value"]
+                    for task in change_tasks.values()
+                ]
+                percent = sum(values) / len(values)
+                cover_progress.configure(value=percent)
+                cover_percent.configure(text=f"{percent:.0f}%")
                 if not cover_progress.winfo_manager():
-                    cover_progress.pack(side="left", padx=(0, px(12)), before=cover_status)
+                    cover_progress.pack(side="left", before=cover_status)
+                    cover_percent.pack(side="left", padx=(px(8), px(12)), before=cover_status)
                 cover_status.configure(text=active[-1]["detail"])
-                if any(task["mode"] == "indeterminate" for task in active):
-                    if not spinner_active[0]:
-                        cover_progress.stop()
-                        cover_progress.configure(mode="indeterminate")
-                        cover_progress.start(12)
-                        spinner_active[0] = True
-                else:
-                    if spinner_active[0] or cover_progress.cget("mode") != "determinate":
-                        cover_progress.stop()
-                        cover_progress.configure(mode="determinate")
-                        spinner_active[0] = False
-                    values = [task["value"] for task in active]
-                    cover_progress.configure(value=sum(values) / len(values))
+                if any(task["estimate"] for task in active):
+                    change_timer[0] = win.after(250, refresh_change_progress)
 
-            def start_change(task_id, mode, value, detail):
-                change_tasks[task_id] = {"mode": mode, "value": value, "detail": detail}
+            def show_change_progress():
+                if change_timer[0] is not None:
+                    win.after_cancel(change_timer[0])
                 refresh_change_progress()
+
+            def start_change(task_id, detail, seconds=None):
+                """``seconds``: how long the work usually takes, when it cannot
+                report its own percentage."""
+                change_tasks[task_id] = {
+                    "value": 0,
+                    "detail": detail,
+                    "estimate": Progress(seconds) if seconds else None,
+                    "done": False,
+                }
+                show_change_progress()
 
             def update_change(task_id, detail, value=None):
                 task = change_tasks.get(task_id)
@@ -1229,18 +1269,14 @@ def _run_window(restore=None):
                 task["detail"] = detail
                 if value is not None:
                     task["value"] = max(0, min(100, value))
-                refresh_change_progress()
+                show_change_progress()
 
             def finish_change(task_id, detail=None, keep_status=False):
-                change_tasks.pop(task_id, None)
-                if change_tasks:
-                    refresh_change_progress()
-                    return
-                cover_progress.stop()
-                spinner_active[0] = False
-                cover_progress.configure(mode="determinate", value=0)
-                cover_progress.pack_forget()
-                cover_status.configure(text=detail if keep_status and detail else "")
+                if task_id in change_tasks:
+                    change_tasks[task_id]["done"] = True
+                show_change_progress()
+                if not change_tasks:
+                    cover_status.configure(text=detail if keep_status and detail else "")
 
             change_activity = {
                 "start": start_change,
@@ -1538,11 +1574,33 @@ def _run_window(restore=None):
                     action_buttons.append(action)
                     return action
 
+                # On a row of its own under the others (2.9.77).
+                copy_post_button = IconAction(
+                    actions,
+                    "copy",
+                    "Copy post text",
+                    "Copy this clip's caption and hashtags",
+                    lambda c=clip, w=win: self._copy_clip_text(c, w),
+                )
+
                 # Bind this card's frame and buttons now: a plain closure would
                 # see the loop's last card and re-lay out only its buttons.
-                def layout_actions(columns, actions=actions, action_buttons=action_buttons):
+                def layout_actions(
+                    columns,
+                    actions=actions,
+                    action_buttons=action_buttons,
+                    copy_button=copy_post_button,
+                ):
                     for column in range(4):
                         actions.columnconfigure(column, weight=1 if column < columns else 0)
+                    copy_button.grid(
+                        row=len(action_buttons),
+                        column=0,
+                        columnspan=columns,
+                        sticky="ew",
+                        padx=px(3),
+                        pady=px(3),
+                    )
                     for action_index, action in enumerate(action_buttons):
                         action.grid(
                             row=action_index // columns,
@@ -1597,9 +1655,6 @@ def _run_window(restore=None):
                 cover_actions = (cover_button,)
                 write_post_button = MenuAction("Write post text with ChatGPT")
                 edit_post_button = MenuAction("Edit post text")
-                copy_post_button = MenuAction(
-                    "Copy post text", lambda c=clip, w=win: self._copy_clip_text(c, w)
-                )
                 copy_post_button.set_state(bool(clip["post_text"]))
                 self.clip_post_views[str(clip.get("path") or "")] = (
                     clip,
@@ -1633,14 +1688,10 @@ def _run_window(restore=None):
                     )
                 )
                 more_actions = (
-                    copy_post_button,
                     edit_post_button,
                     write_post_button,
                     None,
                     cover_button,
-                    MenuAction(
-                        "Save cover image", lambda c=clip, w=win: self._export_clip_cover(c, w)
-                    ),
                     None,
                     MenuAction("Open transcript", lambda c=clip: self._open_clip_transcript(c)),
                     MenuAction("Show clip in folder", lambda c=clip: self._download_clip(c)),
@@ -1791,6 +1842,7 @@ def _run_window(restore=None):
             # Tk can configure the canvas before the clip cards are created.
             # Reflow after the first geometry pass so the gallery opens at row 1.
             canvas.after(80, initialize_clip_gallery_view)
+            self._save_older_covers(result["clips"])
             # Covers are no longer created when the gallery opens (2.9.6): a
             # clip shows its video frame until "Cover" is pressed on it.
 
@@ -1837,9 +1889,8 @@ def _run_window(restore=None):
             activity_id = object()
             change_activity["start"](
                 activity_id,
-                "indeterminate",
-                0,
                 f"Writing post text for {Path(clip['path']).name}…",
+                seconds=12,  # ChatGPT does not say how far along it is
             )
             updates = queue.Queue()
 
@@ -1965,9 +2016,7 @@ def _run_window(restore=None):
             action_button.set_state(False)
             self.status.set(f"Publishing {name} to Instagram…")
             activity_id = object()
-            change_activity["start"](
-                activity_id, "determinate", 0, f"Publishing {name} to Instagram…"
-            )
+            change_activity["start"](activity_id, f"Publishing {name} to Instagram…")
             updates = queue.Queue()
 
             def worker():
@@ -2157,23 +2206,22 @@ def _run_window(restore=None):
                 if getattr(self, "clip_notice", None) is not None:
                     self.clip_notice.set("Clip opened in File Explorer")
 
-        def _export_clip_cover(self, clip, parent=None):
-            """Copy just the cover PNG next to the clip and select it in Explorer."""
-            source = self._cover_directory(clip) / "instagram-cover.png"
-            if not source.is_file():
-                dark_dialog(
-                    parent or self,
-                    APP_NAME,
-                    "This clip has no cover yet. Use Cover to create one, then save it.",
-                    "info",
-                )
-                return
-            target = cover_export_path(clip["path"])
-            shutil.copy2(source, target)
-            reveal_in_explorer(target)
-            self.status.set(f"Cover exported: {target}")
-            if getattr(self, "clip_notice", None) is not None:
-                self.clip_notice.set("Cover exported and opened in File Explorer")
+        def _save_older_covers(self, clips):
+            """Covers made before 2.9.77 get their copy next to the clip as well."""
+            covers = [
+                (self._cover_directory(clip) / "instagram-cover.png", clip["path"])
+                for clip in clips
+                if clip.get("path")
+            ]
+
+            def work():
+                for cover, clip_path in covers:
+                    try:
+                        save_cover_beside_clip(cover, clip_path)
+                    except OSError:
+                        pass  # tried again the next time the project is opened
+
+            threading.Thread(target=work, daemon=True).start()
 
         def _cover_directory(self, clip):
             project_dir = Path(clip.get("project_dir") or Path(clip["path"]).parent)
@@ -2366,7 +2414,7 @@ def _run_window(restore=None):
                 else "Making this clip's cover…"
             )
             activity_id = object()
-            change_activity["start"](activity_id, "determinate", 0, initial_detail)
+            change_activity["start"](activity_id, initial_detail)
             updates = queue.Queue()
 
             def worker():
@@ -2382,7 +2430,15 @@ def _run_window(restore=None):
                             regenerate_caption_only=caption_only,
                             custom_text=custom_text,
                         )
-                    updates.put(("done", result))
+                    # The cover exists and may have been paid for: a copy that
+                    # fails is reported by itself, never as a failed cover.
+                    try:
+                        cover = self._cover_directory(clip) / "instagram-cover.png"
+                        saved = save_cover_beside_clip(cover, clip["path"])
+                        problem = "" if saved else "the clip's file is missing"
+                    except OSError as exc:
+                        saved, problem = None, str(exc)
+                    updates.put(("done", result, saved, problem))
                 except Exception as exc:
                     updates.put(("error", exc))
 
@@ -2396,7 +2452,7 @@ def _run_window(restore=None):
                             _, value, detail = item
                             change_activity["update"](activity_id, detail, value)
                         elif item[0] == "done":
-                            _, result = item
+                            _, result, saved, problem = item
                             self._load_reel_cover_thumbnail(clip, poster_box)
                             action_name = "Cover title" if caption_only else "Instagram cover"
                             headline = (result.get("headline") or "").strip()
@@ -2405,7 +2461,14 @@ def _run_window(restore=None):
                             else:
                                 theme = (result.get("clip_theme") or "not given").strip()
                                 detail = f"{action_name} ready · Theme: {theme} · Title: {headline}"
-                            change_activity["finish"](activity_id, detail)
+                            if saved:
+                                self.clip_notice.set("Cover saved next to the clip")
+                                self.status.set(f"Cover saved: {saved}")
+                                change_activity["finish"](activity_id, detail)
+                            else:
+                                detail = f"The cover is made, but not saved next to the clip: {problem}"
+                                self.status.set(detail)
+                                change_activity["finish"](activity_id, detail, keep_status=True)
                             for action_button in action_buttons:
                                 action_button.set_state(True)
                             return
@@ -2736,7 +2799,7 @@ def _run_window(restore=None):
             self.steps.begin(clips=True)
             self.steps.set(self.steps.CLIPS)
             self.bar.set(0, instant=True)
-            self.pct.config(text="")
+            self.pct.config(text="0%")
             self.status.set("Starting clip creation...")
             self._set_busy(True)
             self._show_clip_job_progress(project_dir, manifest, redo)
@@ -2775,8 +2838,12 @@ def _run_window(restore=None):
             outer, panel = card(win, pad_y=4)
             outer.pack(fill="x", padx=px(26), pady=px(4))
             status = tk.StringVar(value="Starting clip creation…")
+            line = tk.Frame(panel, bg=SURF)
+            line.pack(fill="x", pady=(px(14), px(10)))
+            percent = tk.Label(line, text="0%", bg=SURF, fg=ACCENT_H, font=(SEMI, 11))
+            percent.pack(side="right", anchor="n", padx=(px(12), 0))
             tk.Label(
-                panel,
+                line,
                 textvariable=status,
                 bg=SURF,
                 fg=FG,
@@ -2784,7 +2851,7 @@ def _run_window(restore=None):
                 anchor="w",
                 justify="left",
                 wraplength=px(900),
-            ).pack(fill="x", pady=(px(14), px(10)))
+            ).pack(side="left", fill="x", expand=True)
             bar = ttk.Progressbar(
                 panel, mode="determinate", maximum=100, style="Card.Horizontal.TProgressbar"
             )
@@ -2802,7 +2869,7 @@ def _run_window(restore=None):
                 justify="left",
                 wraplength=px(900),
             ).pack(fill="x", pady=(0, px(14)))
-            self.clip_job_view = {"frame": win, "status": status, "bar": bar}
+            self.clip_job_view = {"frame": win, "status": status, "bar": bar, "percent": percent}
 
         def _update_clip_job_view(self, status=None, bar=None):
             view = self.clip_job_view
@@ -2812,7 +2879,9 @@ def _run_window(restore=None):
                 view["status"].set(status)
             if bar is not None:
                 try:
-                    view["bar"].configure(value=max(0, min(100, float(bar))))
+                    value = max(0, min(100, float(bar)))
+                    view["bar"].configure(value=value)
+                    view["percent"].configure(text=f"{value:.0f}%")
                 except (TypeError, ValueError):
                     pass
 
@@ -3363,7 +3432,9 @@ def _run_window(restore=None):
 
         def _delete_clip(self, clip, window):
             path = Path(clip["path"])
-            if not messagebox.askyesno(APP_NAME, f"Delete this saved clip?\n\n{path.name}"):
+            cover_copy = cover_export_path(path)
+            also = "\n\nIts cover image is deleted too." if cover_copy.is_file() else ""
+            if not messagebox.askyesno(APP_NAME, f"Delete this saved clip?\n\n{path.name}{also}"):
                 return
             project_dir = Path(clip.get("project_dir", path.parent))
             from .audio_mix import speech_path
@@ -3373,6 +3444,7 @@ def _run_window(restore=None):
                 Path(clip.get("poster", "")),
                 Path(clip.get("srt", "")),
                 speech_path(path),
+                cover_copy,
             ):
                 try:
                     if candidate and candidate.exists() and candidate.is_file():
@@ -3735,6 +3807,12 @@ def _run_window(restore=None):
             self._set_busy(True)
             self.cancel_btn.set_state(False)
             self.status.set("Updating yt-dlp (keeps YouTube downloads working)...")
+            estimate, running = Progress(25), [True]
+
+            def show_percent():
+                if running[0]:
+                    self.q.put(("bar", estimate.value()))
+                    self.after(250, show_percent)
 
             def run():
                 try:
@@ -3749,9 +3827,11 @@ def _run_window(restore=None):
                     )
                 except Exception as ex:
                     self.q.put(("idle", f"Update failed: {ex}"))
+                running[0] = False
                 if done:
                     self.q.put(("ui_call", done))
 
+            show_percent()
             threading.Thread(target=run, daemon=True).start()
 
         def start(self):
@@ -3772,6 +3852,8 @@ def _run_window(restore=None):
             self.pct.config(text="")
             self.steps.begin(self.make_clips.get())
             self.status.set("Starting...")
+            self.bar.set(0, instant=True)
+            self.pct.config(text="0%")
             self._set_busy(True)
             lang = LANGUAGES[self.lang.get()]
             task = TASKS[self.task.get()]
@@ -3866,7 +3948,7 @@ def _run_window(restore=None):
                         self._update_clip_job_view(status=val)
                     elif kind == "bar":
                         self.bar.set(val)
-                        self.pct.config(text=f"{val:.0f}%" if val > 0 else "")
+                        self.pct.config(text=f"{val:.0f}%")
                         self._update_clip_job_view(bar=val)
                     elif kind == "ui_call":
                         val()

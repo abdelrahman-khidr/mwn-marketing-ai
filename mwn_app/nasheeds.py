@@ -347,13 +347,49 @@ def _free_name(name: str) -> Path:
     return target
 
 
+def _sounds(archive: zipfile.ZipFile) -> list[tuple[str, zipfile.ZipInfo]]:
+    """The sound files inside a ZIP, with their plain names."""
+    found = []
+    for entry in archive.infolist():
+        inside = PurePosixPath(entry.filename.replace("\\", "/"))
+        if (
+            not entry.is_dir()
+            and inside.suffix.lower() in SOUND_FILES
+            and not inside.name.startswith("._")
+        ):
+            found.append((inside.name, entry))
+    return found
+
+
+def _count(paths) -> int:
+    total = 0
+    for path in map(Path, paths):
+        try:
+            if path.suffix.lower() == ".zip":
+                with zipfile.ZipFile(path) as archive:
+                    total += len(_sounds(archive))
+            else:
+                total += 1
+        except (OSError, zipfile.BadZipFile):
+            pass  # reported when it is added
+    return total
+
+
 def add(paths, progress=None) -> dict[str, list[str]]:
-    """Copy sound files, or the sound files inside ZIPs, into the library."""
+    """Copy sound files, or the sound files inside ZIPs, into the library.
+
+    ``progress(done, total)`` counts the files, before each one."""
+    total = _count(paths) if progress else 0
+    begun = 0
     added: list[str] = []
     failed: list[str] = []
     NASHEED_DIR.mkdir(parents=True, exist_ok=True)
 
     def take(name, size, open_source):
+        nonlocal begun
+        if progress:
+            progress(begun, total)
+        begun += 1
         if size > MAX_FILE_BYTES:
             failed.append(f"{name}: the file is too large")
             return
@@ -362,8 +398,6 @@ def add(paths, progress=None) -> dict[str, list[str]]:
         ):
             failed.append(f"{name}: already in the library")
             return
-        if progress:
-            progress(f"Listening to {title_of(name)}…")
         target = _free_name(name)
         try:
             with open_source() as source, target.open("wb") as copy:
@@ -378,15 +412,8 @@ def add(paths, progress=None) -> dict[str, list[str]]:
         try:
             if path.suffix.lower() == ".zip":
                 with zipfile.ZipFile(path) as archive:
-                    for entry in archive.infolist():
-                        inside = PurePosixPath(entry.filename.replace("\\", "/"))
-                        if (
-                            entry.is_dir()
-                            or inside.suffix.lower() not in SOUND_FILES
-                            or inside.name.startswith("._")
-                        ):
-                            continue
-                        take(inside.name, entry.file_size, lambda e=entry: archive.open(e))
+                    for name, entry in _sounds(archive):
+                        take(name, entry.file_size, lambda e=entry: archive.open(e))
             elif path.suffix.lower() in SOUND_FILES:
                 take(path.name, path.stat().st_size, lambda p=path: p.open("rb"))
             else:

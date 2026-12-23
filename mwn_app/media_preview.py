@@ -61,6 +61,7 @@ from . import audio_mix, nasheeds, srt_edit
 from .config import PROJECT_DIR
 from .cuts import CutList
 from .editor_widgets import Timeline, clock, icon, stylesheet_icons
+from .progress import Progress
 from .settings import current_theme, default_nasheed_volume
 from .themes import palette, qt_stylesheet
 
@@ -198,10 +199,14 @@ class ClipEditor(QMainWindow):
         splitter.setStretchFactor(1, 2)
         splitter.setSizes([800, 540])
         layout.addWidget(splitter, 1)
-        self.status = QLabel("Loading video…", page)
+        self.status = QLabel("Loading video… 0%", page)
         self.status.setObjectName("status")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
+        self.percent_timer = QTimer(self)
+        self.percent_timer.setInterval(250)
+        self.percent_timer.timeout.connect(self._show_percent)
+        self._work_status("Loading video…", 2)
         self._build_shortcuts()
 
         self.player.setAudioOutput(self.audio)
@@ -760,7 +765,7 @@ class ClipEditor(QMainWindow):
             self.player.setPosition(0)
             self.player.play()
         if status == QMediaPlayer.MediaStatus.LoadedMedia and not self.busy:
-            if self.status.text() == "Loading video…":
+            if self.status.text().startswith("Loading video…"):
                 self._set_status(
                     "Split at the playhead, choose a part on the timeline and cut it out. "
                     "Double-click a caption to play it."
@@ -1073,8 +1078,8 @@ class ClipEditor(QMainWindow):
         if not paths:
             return
         self.add_button.setEnabled(False)
-        self._set_status("Adding the nasheeds and listening to their tone…")
-        self._work("add", lambda _token: nasheeds.add(paths))
+        progress = self._work_status("Adding the nasheeds and listening to their tone…", 4)
+        self._work("add", lambda _token: nasheeds.add(paths, progress.report))
 
     def _remove_nasheed(self):
         chosen = next((item for item in self.library if item["id"] == self._selected_id()), None)
@@ -1262,7 +1267,18 @@ class ClipEditor(QMainWindow):
         widget.style().unpolish(widget)
         widget.style().polish(widget)
 
+    def _work_status(self, text, seconds):
+        """Show ``text`` with a percentage until the next message replaces it."""
+        self.percent_of, self.percent = text, Progress(seconds)
+        self._set_status(f"{text} 0%")
+        self.percent_timer.start()
+        return self.percent
+
+    def _show_percent(self):
+        self.status.setText(f"{self.percent_of} {self.percent.value()}%")
+
     def _set_status(self, text, warn=False):
+        self.percent_timer.stop()
         self.status.setObjectName("warn" if warn else "status")
         self._restyle(self.status)
         self.status.setText(text)
@@ -1290,7 +1306,7 @@ class ClipEditor(QMainWindow):
         self._set_busy(True)
         self._saving = True
         self._saving_new_style = plan["action"] == "render" and plan["new_style"]
-        self._set_status("Saving…")
+        self._work_status("Saving…", 4)
         # The app replaces the clip file: the player must let go of it first.
         self._release_media()
         self._send(
