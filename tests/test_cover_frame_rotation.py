@@ -24,6 +24,12 @@ class SpeakerFrameRankingTests(unittest.TestCase):
         options = rank_speaker_frames([anchor, a, b], anchor)
         self.assertEqual([o[5] for o in options], [14.0, 8.0])
 
+    def test_a_clear_view_goes_before_a_side_view_at_the_poster_moment(self):
+        anchor, front = frame(1.0, 90, eyes=1), frame(8.0, 10, eyes=1)
+        front[4]["clear_view"] = True
+        options = rank_speaker_frames([anchor, front], anchor)
+        self.assertEqual([o[5] for o in options], [8.0, 1.0])
+
     def test_no_faces_falls_back_to_anchor_then_sharpest(self):
         anchor = frame(1.0, 10, face=False)
         a, b, c = (

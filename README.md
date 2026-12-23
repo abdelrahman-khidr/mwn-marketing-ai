@@ -31,7 +31,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 
 Covers and post text are made only when you ask for them, so you don't pay for clips you won't use.
 
-- **Prepare post** makes the cover and the post text together, and shows the cost first. The cover is 1080 × 1920, from a video frame and the logo, with your own text or a ChatGPT title, and is saved next to the clip as `<clip name> - cover.png`. The post text is a caption with 5–10 hashtags based on what is said in the clip.
+- **Prepare post** makes the cover and the post text together, and shows the cost first. The cover is 1080 × 1920, from a video frame and the logo, zoomed in with the speaker's face in the middle, with your own text or a ChatGPT title, and is saved next to the clip as `<clip name> - cover.png`. The post text is a caption with 5–10 hashtags based on what is said in the clip.
 - **Copy post text** copies the clip's caption and hashtags.
 - **More** has everything else for a clip: edit or write only the post text, make only the cover, open its transcript, show it in its folder, or delete it.
 - **Publish** posts the clip to Instagram as a Reel. It needs a one-time setup: see [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md).

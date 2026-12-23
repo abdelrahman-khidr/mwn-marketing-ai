@@ -2461,7 +2461,17 @@ def _run_window(restore=None):
                             else:
                                 theme = (result.get("clip_theme") or "not given").strip()
                                 detail = f"{action_name} ready · Theme: {theme} · Title: {headline}"
-                            if saved:
+                            unzoomed = (
+                                result.get("chin_badge_reframe", {}).get("face_detected") is False
+                            )
+                            if saved and unzoomed:
+                                detail = (
+                                    "Cover saved, but not zoomed: no clear view of the face was "
+                                    "found in this clip."
+                                )
+                                self.status.set(detail)
+                                change_activity["finish"](activity_id, detail, keep_status=True)
+                            elif saved:
                                 self.clip_notice.set("Cover saved next to the clip")
                                 self.status.set(f"Cover saved: {saved}")
                                 change_activity["finish"](activity_id, detail)

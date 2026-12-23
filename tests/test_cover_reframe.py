@@ -24,6 +24,43 @@ class ChinBadgeReframeTests(unittest.TestCase):
     def test_no_face_means_no_zoom(self):
         self.assertEqual(cg._reframe_zoom(None, 1300), 1.0)
 
+    def test_a_face_without_visible_eyes_is_zoomed_too(self):
+        frame = Image.new("RGB", (1080, 1920), (120, 120, 120))
+        face = {"face": True, "eyes_visible": 0, "face_top": 0.25, "face_bottom": 0.43}
+        info = {}
+        cg._compose(frame, (0.5, 0.34), "A Dua for Travelers", "reflective", None, face, info)
+        self.assertGreater(info["zoom"], 1.3)
+        self.assertEqual(info["gap_after_px"], 192)
+
+    def test_the_photo_is_cropped_with_the_face_in_the_middle(self):
+        wide = Image.new("RGB", (1920, 1080), (90, 90, 90))
+        wide.paste((255, 0, 0), (1190, 300, 1210, 320))  # the face, right of the usual place
+        usual = cg._speaker_portrait_crop(wide, 0.5)
+        left = (1920 - usual.width) / 2
+        crop, focus = cg._crop_around_face(wide, 0.5, ((1200 - left) / usual.width, 0.29))
+        self.assertEqual(crop.size, usual.size)
+        self.assertAlmostEqual(focus[0], 0.5, delta=0.005)
+        self.assertGreater(crop.getpixel((crop.width // 2, 310))[0], 200)
+
+    def test_a_face_at_the_edge_of_the_video_is_centered_by_zooming(self):
+        frame = Image.new("RGB", (1080, 1920), (120, 120, 120))
+        for chin, gap in ((0.43, 192), (0.65, 92)):
+            face = {"face": True, "face_top": chin - 0.18, "face_bottom": chin}
+            info = {}
+            cg._compose(frame, (0.3, chin - 0.09), "Trust in Allah", "", None, face, info)
+            self.assertEqual(info["face_center_x"], cg.WIDTH // 2)
+            # The chin stays where the zoom rule puts it.
+            self.assertEqual(info["gap_after_px"], gap)
+
+    def test_a_face_needs_two_detectors_that_agree(self):
+        sleeve = ("default0", 300, 700, 90, 90)
+        self.assertIsNone(cg._agreed_face([sleeve]))
+        self.assertIsNone(cg._agreed_face([sleeve, ("default0", 302, 702, 90, 90)]))
+        self.assertIsNone(cg._agreed_face([sleeve, ("alt0", 20, 100, 90, 90)]))
+        face = [("alt0", 200, 240, 180, 180), ("alt215", 206, 246, 180, 180)]
+        x, y, w, h = cg._agreed_face([sleeve, *face])
+        self.assertTrue(200 <= x <= 206 and 240 <= y <= 246 and (w, h) == (180, 180))
+
     def test_zoom_keeps_top_edge_and_full_size(self):
         frame = Image.new("RGB", (608, 1080), (10, 10, 10))
         for y in range(0, 1080, 2):

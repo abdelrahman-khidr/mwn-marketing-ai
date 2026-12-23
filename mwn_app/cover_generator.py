@@ -107,6 +107,64 @@ def _make_cover_brief(
     return headline, mood, jobs.model("covers"), theme
 
 
+def _agreed_face(found):
+    """The box most detectors agree on, or ``None`` (2.9.78).
+
+    ``found``: ``(detector, x, y, width, height)``. One detector alone often
+    takes a sleeve or a cushion for a face; two seldom make the same mistake.
+    """
+
+    def overlap(a, b):
+        across = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+        down = min(a[2] + a[4], b[2] + b[4]) - max(a[2], b[2])
+        if across <= 0 or down <= 0:
+            return 0.0
+        shared = across * down
+        return shared / (a[3] * a[4] + b[3] * b[4] - shared)
+
+    best = None
+    for box in found:
+        group = [other for other in found if overlap(box, other) >= 0.45]
+        rank = (len({other[0] for other in group}), box[3])
+        if rank[0] >= 2 and (best is None or rank > best[0]):
+            best = (rank, group)
+    if best is None:
+        return None
+    middle = [sorted(box[side] for box in best[1]) for side in (1, 2, 3, 4)]
+    return tuple(int(values[len(values) // 2]) for values in middle)
+
+
+def _find_tilted_face(gray):
+    """Find a face the usual detector misses: looking down, tilted or sideways."""
+    import cv2
+    import numpy as np
+
+    height, width = gray.shape
+    even = cv2.createCLAHE(2.0, (8, 8)).apply(gray)
+    folder = Path(cv2.data.haarcascades)
+    settings = {"scaleFactor": 1.08, "minNeighbors": 4, "minSize": (35, 35)}
+    found = []
+    for name in ("default", "alt", "alt2"):
+        cascade = cv2.CascadeClassifier(str(folder / f"haarcascade_frontalface_{name}.xml"))
+        for angle in (0, -15, 15):
+            turn = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
+            turned = (
+                cv2.warpAffine(even, turn, (width, height), borderMode=cv2.BORDER_REPLICATE)
+                if angle
+                else even
+            )
+            undo = cv2.invertAffineTransform(turn)
+            for x, y, w, h in cascade.detectMultiScale(turned, **settings):
+                center = undo @ np.array([x + w / 2, y + h / 2, 1.0])
+                found.append((f"{name}{angle}", center[0] - w / 2, center[1] - h / 2, w, h))
+    cascade = cv2.CascadeClassifier(str(folder / "haarcascade_profileface.xml"))
+    for x, y, w, h in cascade.detectMultiScale(even, **settings):
+        found.append(("left", x, y, w, h))
+    for x, y, w, h in cascade.detectMultiScale(cv2.flip(even, 1), **settings):
+        found.append(("right", width - x - w, y, w, h))
+    return _agreed_face(found)
+
+
 def _face_and_sharpness(image):
     """Rank clear, attentive-looking frames with a face and visible eye detail."""
     import cv2
@@ -132,23 +190,11 @@ def _face_and_sharpness(image):
             str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
         )
         faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(35, 35))
-        if len(faces):
-            x, y, w, h = max(faces, key=lambda rect: rect[2] * rect[3])
-            focus = ((x + w / 2) / analysis_image.width, (y + h / 2) / analysis_image.height)
-            face_bonus = min(500.0, (w * h / (analysis_image.width * analysis_image.height)) * 8000)
-            details["face"] = True
-            details["face_top"] = y / analysis_image.height
-            details["face_bottom"] = (y + h) / analysis_image.height
-            details["face_center_y"] = (y + h / 2) / analysis_image.height
-            # Favor a face sitting higher in the frame, leaving room for the
-            # bottom logo/title group while sharpness and visible eyes remain key.
-            face_bonus += max(0, min(180, (0.58 - details["face_center_y"]) * 600))
+        eyes = cv2.CascadeClassifier(
+            str(Path(cv2.data.haarcascades) / "haarcascade_eye_tree_eyeglasses.xml")
+        )
 
-            # Two visible eyes is a useful, inexpensive proxy for a camera-facing,
-            # alert portrait. Avoids frames where the speaker is turned away or
-            # their eyes are likely closed; it is a ranking signal, not emotion AI.
-            eye_file = Path(cv2.data.haarcascades) / "haarcascade_eye_tree_eyeglasses.xml"
-            eyes = cv2.CascadeClassifier(str(eye_file))
+        def count_eyes(x, y, w, h):
             face_gray = gray[
                 max(0, y) : min(gray.shape[0], y + h), max(0, x) : min(gray.shape[1], x + w)
             ]
@@ -169,10 +215,36 @@ def _face_and_sharpness(image):
                     abs(center[0] - prior[0]) > w * 0.16 for prior in separated
                 ):
                     separated.append(center)
-            details["eyes_visible"] = min(2, len(separated))
-            if len(separated) >= 2:
+            return min(2, len(separated))
+
+        # A box without eyes may be a sleeve or a cushion, and a speaker who
+        # looks down is often missed: then several detectors have to agree.
+        box = max(faces, key=lambda rect: rect[2] * rect[3]) if len(faces) else None
+        eyes_visible = count_eyes(*box) if box is not None else 0
+        # The usual detector is sure: such a moment goes before the others.
+        details["clear_view"] = eyes_visible > 0
+        if not eyes_visible:
+            box = _find_tilted_face(gray)
+            eyes_visible = count_eyes(*box) if box is not None else 0
+        if box is not None:
+            x, y, w, h = box
+            focus = ((x + w / 2) / analysis_image.width, (y + h / 2) / analysis_image.height)
+            face_bonus = min(500.0, (w * h / (analysis_image.width * analysis_image.height)) * 8000)
+            details["face"] = True
+            details["face_top"] = y / analysis_image.height
+            details["face_bottom"] = (y + h) / analysis_image.height
+            details["face_center_y"] = (y + h / 2) / analysis_image.height
+            # Favor a face sitting higher in the frame, leaving room for the
+            # bottom logo/title group while sharpness and visible eyes remain key.
+            face_bonus += max(0, min(180, (0.58 - details["face_center_y"]) * 600))
+
+            # Two visible eyes is a useful, inexpensive proxy for a camera-facing,
+            # alert portrait. Avoids frames where the speaker is turned away or
+            # their eyes are likely closed; it is a ranking signal, not emotion AI.
+            details["eyes_visible"] = eyes_visible
+            if eyes_visible >= 2:
                 face_bonus += 85
-            elif len(separated) == 1:
+            elif eyes_visible == 1:
                 face_bonus += 12
             else:
                 face_bonus -= 100
@@ -215,6 +287,30 @@ def _speaker_portrait_crop(image, speaker_center_x=0.5):
     return image.crop((left, 0, left + crop_width, height))
 
 
+def _crop_around_face(image, speaker_center_x, focus):
+    """The 9:16 crop with the detected face in the middle (2.9.79).
+
+    ``focus`` is the face's place in the crop around the speaker's usual
+    position. Returns the new crop and the face's place in it: 0.5 across,
+    except when the video ends too close to the face; then the zoom in
+    ``_compose`` brings it to the middle.
+    """
+    usual = _speaker_portrait_crop(image, speaker_center_x)
+    width, crop_width = image.width, usual.width
+    if crop_width >= width:
+        return usual, focus
+
+    def left_edge(center):
+        left = int(min(max(0, center * width - crop_width / 2), width - crop_width))
+        return left - left % 2
+
+    usual_center = min(0.95, max(0.05, float(speaker_center_x)))
+    face_x = left_edge(usual_center) + focus[0] * crop_width
+    left = left_edge(face_x / width)
+    crop = image.convert("RGB").crop((left, 0, left + crop_width, image.height))
+    return crop, ((face_x - left) / crop_width, focus[1])
+
+
 # The Cover button rotates through this many of the best speaker frames.
 SPEAKER_FRAME_OPTIONS = 3
 
@@ -224,16 +320,24 @@ def rank_speaker_frames(candidates, anchor=None, limit=SPEAKER_FRAME_OPTIONS):
 
     Each candidate is ``(score, path, focus, has_face, details, timestamp)``.
     The one-second anchor frame (the moment the clip poster was taken) comes
-    first when it shows a face, so a new cover still matches the clip poster.
+    first when it shows a face, so a new cover still matches the clip poster;
+    if only the backup detectors saw it there, a clear view goes first (2.9.78).
     Then frames with visible eyes, then other face frames, each by score.
     Without any detected face, the anchor and then the sharpest frames are used.
     """
     speaker = [c for c in candidates if c[3]]
     if speaker:
-        ranked = [anchor] if anchor is not None and anchor[3] else []
+
+        def clear(candidate):
+            return bool(candidate[4].get("clear_view"))
+
+        leads = (
+            anchor is not None and anchor[3] and (clear(anchor) or not any(map(clear, speaker)))
+        )
+        ranked = [anchor] if leads else []
         ranked += sorted(
-            (c for c in speaker if c is not anchor),
-            key=lambda c: (bool(c[4].get("eyes_visible", 0)), c[0]),
+            (c for c in speaker if c not in ranked),
+            key=lambda c: (clear(c), bool(c[4].get("eyes_visible", 0)), c[0]),
             reverse=True,
         )
     else:
@@ -275,6 +379,7 @@ def _extract_best_frame(
         candidate_time = float(start) + duration * fraction
         if all(abs(candidate_time - existing) > 0.2 for existing in timestamps):
             timestamps.append(candidate_time)
+    first_round = len(timestamps)
     with tempfile.TemporaryDirectory(prefix="mwn-cover-") as temporary:
         folder = Path(temporary)
         for index, timestamp in enumerate(timestamps, 1):
@@ -315,9 +420,12 @@ def _extract_best_frame(
                 pass
             _progress(
                 progress_cb,
-                30 + int(20 * index / len(timestamps)),
+                30 + int(20 * min(1.0, index / first_round)),
                 f"Finding a clear speaker frame ({index}/{len(timestamps)})",
             )
+            if index == first_round and not any(candidate[3] for candidate in candidates):
+                # The zoom needs a face: look at the moments in between as well.
+                timestamps += [float(start) + duration * (f + 0.04) for f in fractions]
         # Read the winner before TemporaryDirectory removes the extracted frames.
         if not candidates:
             raise RuntimeError("Could not extract a usable frame from the original video.")
@@ -327,11 +435,14 @@ def _extract_best_frame(
         options = rank_speaker_frames(candidates, anchor_candidate)
         chosen, rank = choose_speaker_frame(options, previous_timestamp)
         with Image.open(chosen[1]) as opened:
-            chosen_frame = _speaker_portrait_crop(opened, speaker_center_x)
+            if chosen[3]:
+                chosen_frame, focus = _crop_around_face(opened, speaker_center_x, chosen[2])
+            else:
+                chosen_frame, focus = _speaker_portrait_crop(opened, speaker_center_x), chosen[2]
     details = dict(chosen[4])
     details["frame_rank"] = rank + 1
     details["frame_options"] = [round(float(option[5]), 3) for option in options]
-    return chosen_frame, chosen[2], chosen[3], details, chosen[5]
+    return chosen_frame, focus, chosen[3], details, chosen[5]
 
 
 def _cover_crop_geometry(image_size, size, focus):
@@ -461,6 +572,12 @@ def _reframe_zoom(chin_y, badge_top_y, height=HEIGHT, max_gap=None):
     return target / float(chin_y)
 
 
+def _centering_zoom(center_x, width=WIDTH):
+    """Zoom (>= 1) at which a view with ``center_x`` in its middle stays inside the photo."""
+    side = min(center_x, width - center_x)
+    return 1.0 if side <= 0 else max(1.0, width / 2 / side)
+
+
 def _laplacian_sharpness(image, box=None):
     import cv2
     import numpy as np
@@ -492,8 +609,8 @@ def _restore_detail(zoomed, reference, face_box=None):
     return best, used
 
 
-def _zoom_speaker(speaker_frame, focus, zoom, center_x):
-    """Re-crop the source frame ``zoom`` times tighter, top edge fixed.
+def _zoom_speaker(speaker_frame, focus, zoom, center_x, view_top=0.0):
+    """Re-crop the source frame ``zoom`` times tighter, from ``view_top`` down.
 
     Works from the original frame (one resample), centered on the face
     horizontally, so the result is as sharp as the source allows.
@@ -509,9 +626,9 @@ def _zoom_speaker(speaker_frame, focus, zoom, center_x):
     x0 = min(max(0.0, center_x - view_w / 2), WIDTH - view_w)
     box = (
         (left + x0) / scale,
-        top / scale,
+        (top + view_top) / scale,
         (left + x0 + view_w) / scale,
-        (top + view_h) / scale,
+        (top + view_top + view_h) / scale,
     )
     return image.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS, box=box)
 
@@ -573,7 +690,9 @@ def _fit_title(headline, draw, available_height):
 def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_info=None):
     """Keep the still natural and place a logo/title lockup below the speaker's face."""
     canvas = _cover_crop(speaker_frame, (WIDTH, HEIGHT), focus).convert("RGBA")
-    reliable_face = face_quality.get("face") and face_quality.get("eyes_visible", 0) > 0
+    # Eyes are not required (2.9.78): a face without them was confirmed by
+    # several detectors, and the zoom rule holds when the speaker looks down.
+    reliable_face = bool(face_quality.get("face"))
     face_bottom = (
         _face_bottom_after_crop(speaker_frame.size, (WIDTH, HEIGHT), focus, face_quality)
         if reliable_face
@@ -629,24 +748,34 @@ def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_i
     # its text and badge stay identical, and no empty area ever opens up.
     chin_y = detected_face_bottom * HEIGHT if detected_face_bottom is not None else None
     zoom = _reframe_zoom(chin_y, group_top)
+    resized_width, _, crop_left, _ = _cover_crop_geometry(
+        speaker_frame.size, (WIDTH, HEIGHT), focus
+    )
+    center_x = float(focus[0]) * resized_width - crop_left
+    view_top = 0.0
+    if chin_y is not None:
+        # The face is always in the middle (2.9.79). Where the video ends too
+        # close to it, zoom in until it is, with the chin kept at the same
+        # height: then the top is trimmed instead of the chin moving down.
+        chin_goal = chin_y * zoom
+        zoom = max(zoom, _centering_zoom(center_x))
+        view_top = max(0.0, chin_y - chin_goal / zoom)
+    x0 = min(max(0.0, center_x - WIDTH / zoom / 2), WIDTH - WIDTH / zoom)
     info = {
         "face_detected": chin_y is not None,
         "chin_y": None if chin_y is None else round(chin_y),
         "badge_top_y": group_top,
         "gap_before_px": None if chin_y is None else round(group_top - chin_y),
         "zoom": round(zoom, 3),
-        "gap_after_px": None if chin_y is None else round(group_top - chin_y * zoom),
+        "gap_after_px": None if chin_y is None else round(group_top - (chin_y - view_top) * zoom),
+        "face_center_x": None if chin_y is None else round((center_x - x0) * zoom),
         "sharpen_percent": 0,
     }
     if chin_y is None:
         print("[cover] No reliable face detected; skipped the chin-to-badge zoom.")
     elif zoom > 1.0:
-        resized_width, _, crop_left, _ = _cover_crop_geometry(
-            speaker_frame.size, (WIDTH, HEIGHT), focus
-        )
-        center_x = float(focus[0]) * resized_width - crop_left
         reference = canvas.convert("RGB")
-        zoomed = _zoom_speaker(speaker_frame, focus, zoom, center_x)
+        zoomed = _zoom_speaker(speaker_frame, focus, zoom, center_x, view_top)
         # Face area before and after the zoom, for the sharpness comparison.
         top_y = face_top * HEIGHT if face_top is not None else chin_y * 0.6
         half = max(40.0, (chin_y - top_y) / 2)
@@ -656,12 +785,11 @@ def _compose(speaker_frame, focus, headline, mood, logo, face_quality, reframe_i
             int(min(WIDTH, center_x + half)),
             int(chin_y),
         )
-        x0 = min(max(0.0, center_x - WIDTH / zoom / 2), WIDTH - WIDTH / zoom)
         zoom_box = (
             int(max(0, (ref_box[0] - x0) * zoom)),
-            int(ref_box[1] * zoom),
+            int(max(0, (ref_box[1] - view_top) * zoom)),
             int(min(WIDTH, (ref_box[2] - x0) * zoom)),
-            int(min(HEIGHT, ref_box[3] * zoom)),
+            int(min(HEIGHT, (ref_box[3] - view_top) * zoom)),
         )
         zoomed, info["sharpen_percent"] = _restore_detail(zoomed, (reference, ref_box), zoom_box)
         canvas = zoomed.convert("RGBA")
@@ -780,7 +908,9 @@ def _extract_frame_at_timestamp(video_path, timestamp, progress_cb=None, speaker
             raise RuntimeError("Could not reload the current cover frame from the source video.")
         with Image.open(frame_path) as opened:
             frame = _speaker_portrait_crop(opened, speaker_center_x)
-    _, focus, face_found, details = _face_and_sharpness(frame)
+            _, focus, face_found, details = _face_and_sharpness(frame)
+            if face_found:
+                frame, focus = _crop_around_face(opened, speaker_center_x, focus)
     _progress(progress_cb, 52, "Keeping the current cover image")
     return frame, focus, face_found, details, float(timestamp)
 
