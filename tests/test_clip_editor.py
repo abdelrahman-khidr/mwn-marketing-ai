@@ -84,6 +84,7 @@ class PlanClipEditTests(unittest.TestCase):
                 "captions_changed": False,
                 "new_style": False,
                 "sound_changed": False,
+                "zooms_changed": False,
             },
         )
 
@@ -100,6 +101,17 @@ class PlanClipEditTests(unittest.TestCase):
         self.assertFalse(restyle["trimmed"] or restyle["captions_changed"])
         # Nothing edited and the box unticked: nothing to save.
         self.assertEqual(srt_edit.plan_clip_edit(SRT, SRT, 7.25, 0.0, 7.25, False)["action"], "none")
+
+    def test_zooms_are_made_again_from_the_source(self):
+        plan = srt_edit.plan_clip_edit
+        for sound in (False, True):
+            changed = plan(SRT, SRT, 7.25, 0.0, 7.25, sound_changed=sound, zooms_changed=True)
+            self.assertEqual(changed["action"], "render")
+        self.assertEqual(plan(SRT, SRT, 7.25, 1.0, 7.25, has_zooms=True)["action"], "render")
+        # Having them is no edit, and the sound alone still leaves the picture.
+        self.assertEqual(plan(SRT, SRT, 7.25, 0.0, 7.25, has_zooms=True)["action"], "none")
+        sound = plan(SRT, SRT, 7.25, 0.0, 7.25, sound_changed=True, has_zooms=True)
+        self.assertEqual(sound["action"], "sound")
 
     def test_edited_captions_render_with_any_trim(self):
         edited = SRT.replace("First", "1st")

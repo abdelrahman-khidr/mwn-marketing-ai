@@ -20,6 +20,8 @@ DEFAULTS: dict[str, Any] = {
     # Each new clip gets a random, readable caption look (color, font, outline,
     # box/glow/shadow, spoken-word highlight). Off = the classic white style.
     "random_caption_styles": True,
+    # New clips cut to a closer framing on key lines (2.10.0).
+    "key_line_zooms": True,
     # New clips get a matching nasheed when the library has any (2.9.57).
     "auto_nasheed": True,
     # How loud that nasheed is, 5 to 100 (2.9.69). 50 is the recommended level.
@@ -73,6 +75,10 @@ def default_nasheed_volume() -> int:
         return max(5, min(100, int(load_settings()["nasheed_volume"])))
     except (TypeError, ValueError):
         return DEFAULTS["nasheed_volume"]
+
+
+def key_line_zooms_enabled() -> bool:
+    return bool(load_settings().get("key_line_zooms", True))
 
 
 def random_caption_styles_enabled() -> bool:

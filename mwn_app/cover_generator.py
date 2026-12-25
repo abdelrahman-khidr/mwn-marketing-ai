@@ -134,8 +134,8 @@ def _agreed_face(found):
     return tuple(int(values[len(values) // 2]) for values in middle)
 
 
-def _find_tilted_face(gray):
-    """Find a face the usual detector misses: looking down, tilted or sideways."""
+def _tilted_face_boxes(gray):
+    """What eleven more detectors see: ``(detector, x, y, width, height)``."""
     import cv2
     import numpy as np
 
@@ -162,7 +162,12 @@ def _find_tilted_face(gray):
         found.append(("left", x, y, w, h))
     for x, y, w, h in cascade.detectMultiScale(cv2.flip(even, 1), **settings):
         found.append(("right", width - x - w, y, w, h))
-    return _agreed_face(found)
+    return found
+
+
+def _find_tilted_face(gray):
+    """Find a face the usual detector misses: looking down, tilted or sideways."""
+    return _agreed_face(_tilted_face_boxes(gray))
 
 
 def _face_and_sharpness(image):

@@ -33,6 +33,7 @@ from .progress import Progress
 from .settings import (
     auto_nasheed_enabled,
     current_theme,
+    key_line_zooms_enabled,
     random_caption_styles_enabled,
     save_settings,
 )
@@ -583,13 +584,15 @@ def _run_window(restore=None):
                     part.pack(**{**place, "side": "right"})
             ef.pack(side="left", fill="x", expand=True)
 
-            # Clip options on one line: the main switch, then the options it
-            # controls (greyed out while it is off). Explanations on hover.
+            # Clip options: the main switch and the options it controls (greyed
+            # out while it is off), then how clips look. Explanations on hover.
             clip_options = tk.Frame(i1, bg=SURF)
             clip_options.pack(fill="x", pady=(px(12), 0))
+            clip_look = tk.Frame(i1, bg=SURF)
+            clip_look.pack(fill="x", pady=(px(8), 0))
 
-            def option(text, variable, hint, command=None, strong=False):
-                check = ui.check(clip_options, text, variable, command, strong)
+            def option(text, variable, hint, command=None, strong=False, row=clip_options):
+                check = ui.check(row, text, variable, command, strong)
                 check.pack(side="left", padx=(0, px(20)))
                 ui.tooltip(check, hint)
                 return check
@@ -615,6 +618,16 @@ def _run_window(restore=None):
                 self.random_caption_styles,
                 "A different readable color, font and look for each clip",
                 self._random_caption_styles_toggled,
+                row=clip_look,
+            )
+            self.key_line_zooms = tk.BooleanVar(value=key_line_zooms_enabled())
+            self.key_line_zooms_check = option(
+                "Zooms on key lines",
+                self.key_line_zooms,
+                "Cuts to a slightly closer picture and back every few seconds, only in pauses "
+                "and never during Arabic",
+                lambda: save_settings(key_line_zooms=bool(self.key_line_zooms.get())),
+                row=clip_look,
             )
             self.auto_nasheed = tk.BooleanVar(value=auto_nasheed_enabled())
 
@@ -1087,7 +1100,12 @@ def _run_window(restore=None):
             # The clip options only matter when clips are made; grey them out
             # otherwise (their checked state is kept).
             state = "normal" if self.make_clips.get() else "disabled"
-            for check in (self.longer_check, self.random_styles_check, self.nasheed_check):
+            for check in (
+                self.longer_check,
+                self.random_styles_check,
+                self.key_line_zooms_check,
+                self.nasheed_check,
+            ):
                 check.configure(state=state, cursor="hand2" if state == "normal" else "arrow")
             self._show_steps_for_options()
 
@@ -2776,6 +2794,7 @@ def _run_window(restore=None):
                 "Options (change them on the Create page):\n"
                 f"• Longer clips (up to {LONG_CLIP_SECONDS} sec): {on_off(longer)}\n"
                 f"• Random caption styles: {on_off(random_caption_styles_enabled())}\n"
+                f"• Zooms on key lines: {on_off(key_line_zooms_enabled())}\n"
                 f"• Add a nasheed from your library: {on_off(auto_nasheed_enabled())}"
             )
             if redo:
@@ -3576,6 +3595,7 @@ def _run_window(restore=None):
             send(
                 {
                     "type": "clip",
+                    "zooms": bool((clip.get("zooms") or {}).get("on")),
                     "sound": clip.get("sound") or {},
                     "about": about_clip(clip),
                     "used": other_nasheeds(),
@@ -3603,6 +3623,7 @@ def _run_window(restore=None):
                         from .clip_engine import (
                             cut_caption_srt,
                             cut_clip,
+                            has_zooms,
                             rerender_clip,
                             trim_rendered_clip,
                         )
@@ -3617,6 +3638,10 @@ def _run_window(restore=None):
                         # Decided again here from the file on disk, not trusted
                         # from the window.
                         new_style = bool(request.get("new_style", True))
+                        zooms = bool(request.get("zooms", has_zooms(clip)))
+                        # Without the talk's video a trim can only cut the
+                        # finished clip.
+                        from_source = Path(str(clip.get("source_video") or "")).is_file()
                         plan = srt_edit.plan_clip_edit(
                             saved_srt,
                             edited,
@@ -3626,6 +3651,8 @@ def _run_window(restore=None):
                             new_style,
                             sound != old_sound,
                             len(ranges) > 1,
+                            zooms != has_zooms(clip),
+                            has_zooms(clip) and from_source,
                         )
 
                         def progress(fraction, label):
@@ -3660,6 +3687,8 @@ def _run_window(restore=None):
                             if plan["trimmed"]:
                                 edited = cut_caption_srt(edited, ranges)
                             updated["caption_review"] = []
+                            if plan["zooms_changed"]:
+                                updated["zooms"] = {**(updated.get("zooms") or {}), "on": zooms}
                             rerender_clip(
                                 updated["source_video"],
                                 updated,
@@ -3713,6 +3742,7 @@ def _run_window(restore=None):
                                 "srt": srt_path.read_text(encoding="utf-8-sig", errors="replace"),
                                 "message": message + warning + " The clip stays open here.",
                                 "sound": updated.get("sound") or {},
+                                "zooms": has_zooms(updated),
                                 "warning": bool(warning),
                             }
                         )

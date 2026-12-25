@@ -153,6 +153,7 @@ class ClipEditor(QMainWindow):
         self._reset_cuts = True
         self.cuts = CutList()
         self.saved_sound = audio_mix.normalized({})
+        self.saved_zooms = False
         # Set by the app's first message. An app that was open during an update
         # never sends it and would misread this window's saves.
         self.connected = False
@@ -267,6 +268,14 @@ class ClipEditor(QMainWindow):
         self.length_chip = self._label("", "chip")
         row.addWidget(self.length_chip)
         row.addStretch(1)
+        # Whether this clip has the zooms on key lines (2.10.0).
+        self.zooms = QCheckBox("Zooms on key lines", self)
+        self.zooms.setToolTip(
+            "Cuts to a slightly closer picture and back every few seconds, only in pauses and never\n"
+            "during Arabic. A clip whose picture or pauses do not allow it keeps one framing."
+        )
+        self.zooms.toggled.connect(self._update_save_label)
+        row.addWidget(self.zooms)
         # On (default): saving gives the captions a new random look. Off:
         # edits and trims keep the clip's current look (2.9.15).
         self.new_style = QCheckBox("New random caption style", self)
@@ -647,6 +656,7 @@ class ClipEditor(QMainWindow):
             self.about = str(payload.get("about") or "")
             self.used = list(payload.get("used") or [])
             self._show_sound(payload.get("sound"))
+            self._show_zooms(payload.get("zooms"))
         elif kind == "progress":
             self._set_status(payload.get("message", "Working…"))
         elif kind == "done":
@@ -659,6 +669,8 @@ class ClipEditor(QMainWindow):
             self._saving_new_style = False
             if "sound" in payload:
                 self._show_sound(payload["sound"])
+            if "zooms" in payload:
+                self._show_zooms(payload["zooms"])
             self._load_media(reset_cuts=True)
             self._update_save_label()
             message = payload.get("message", "Saved.")
@@ -691,6 +703,10 @@ class ClipEditor(QMainWindow):
         box = QMessageBox(icon, title, text, QMessageBox.StandardButton.Ok, self)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()
+
+    def _show_zooms(self, on):
+        self.saved_zooms = bool(on)
+        self.zooms.setChecked(self.saved_zooms)
 
     # ---- media
     def _load_media(self, reset_cuts=False):
@@ -1221,6 +1237,8 @@ class ClipEditor(QMainWindow):
             self.new_style.isChecked(),
             self._sound() != self.saved_sound,
             len(ranges) > 1,
+            self.zooms.isChecked() != self.saved_zooms,
+            self.saved_zooms,
         )
 
     def _update_save_label(self):
@@ -1230,7 +1248,9 @@ class ClipEditor(QMainWindow):
             if plan["captions_changed"]:
                 text = "Save captions"
             elif plan["trimmed"]:
-                text = f"Save {cut} in a new style"
+                text = f"Save {cut} in a new style" if plan["new_style"] else f"Save {cut}"
+            elif plan["zooms_changed"]:
+                text = "Save zooms in a new style" if plan["new_style"] else "Save zooms"
             else:
                 text = "Apply a new caption style"
         else:
@@ -1255,6 +1275,7 @@ class ClipEditor(QMainWindow):
             self.add_button,
             self.timeline,
             self.nasheed_list,
+            self.zooms,
         ):
             widget.setEnabled(not busy)
         self._refresh_cut_buttons()
@@ -1316,6 +1337,7 @@ class ClipEditor(QMainWindow):
                 "ranges": self.cuts.keep_ranges(),
                 "duration": duration,
                 "new_style": self.new_style.isChecked(),
+                "zooms": self.zooms.isChecked(),
                 "sound": sound,
             }
         )
@@ -1328,7 +1350,10 @@ class ClipEditor(QMainWindow):
         plan = self._plan()
         # Only real edits count: the ticked style checkbox alone is not a change.
         if not self._closing_ok and (
-            plan["captions_changed"] or plan["trimmed"] or plan["sound_changed"]
+            plan["captions_changed"]
+            or plan["trimmed"]
+            or plan["sound_changed"]
+            or plan["zooms_changed"]
         ):
             answer = QMessageBox.question(
                 self, "Close clip editor", "Close without saving your changes?"
