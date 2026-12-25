@@ -156,7 +156,7 @@ _UNCLEAR = re.compile(
     r"\b(?:he|she|him|her|his|hers|they|them|their|theirs|they're|they've|he's|she's|"
     r"said|says|say|saying|told|asked|narrated|hadith|ayah|verse|quran|qur'an|"
     r"these things|this thing|that one|this one|do that|doing that|does that|did that|do this|"
-    r"doing this|with that|is that|that's what|that point|that generation|knowing that|either|here|"
+    r"doing this|with that|is that|that's what|that point|that generation|knowing that|that to|(?:for|of|about|like|after|before) that|either|here|"
     r"look it up|show me|for example|the examples?|fika|qala|faqala|qul)\b|\bit\W*$|"
     r"\bthis\b(?! (?:ramadan|year|world|life|dunya|city|country|community|ummah|masjid|month))|"
     # A sentence that stops at "is not" or "you do" was finished by the one before it.

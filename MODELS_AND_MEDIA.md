@@ -139,9 +139,7 @@ If you choose a specific language instead of Auto-detect, that choice is respect
   - Measured on 14 saved clips of 28 to 113 seconds: 1 to 9 closer stretches each. The longest hold was 7 to 17 seconds, mostly around Arabic. With sentence breaks and 1.15 only, a 91-second clip had one.
   - A 1080p source is enlarged 1.78 times for a 9:16 clip and 2.04 times when zoomed. `MAX_ENLARGEMENT` is 2.05, so 720p gets no zoom.
   - The zoom is applied inside each part of a stitched clip. Applied after the join, its framing changed one frame before the picture did.
-  - `project.json` keeps `zooms` and `face_track` per clip, in seconds of the clip since 2.11.0 (`shown`, `wide`) and of the talk before (`closer`). The same plan is used again until the clip is cut.
-- **Slow zooms (2.11.0).** `effects.add_slow_zooms` gives each stretch movements of up to 8 seconds (`legs`), eased at both ends. The normal framing moves by 3 to 6%, a closer one by 5% up to 1.20 times (`SLOW_MAX_ENLARGEMENT` 2.14 for a 1080p source). None in Arabic passages.
-  - FFmpeg's `perspective` filter does the movement, because it places corners between pixels. `zoompan` and `crop` jump by whole pixels and tremble. Both framings move under each other's cover, so a cut has no frame in the wrong place.
+  - `project.json` keeps `zooms` and `face_track` per clip, in seconds of the clip since 2.11.0 (`shown`) and of the talk before (`closer`). The same plan is used again until the clip is cut.
 - **Pace (2.11.0).** `pacing.py` only changes the clip's parts (`segments`), so trims, cuts and re-renders work as for stitched clips.
   - `long_pauses` uses the silences from `detect_audio_pauses`. On 140 saved clips it removes about 5% of the time. The cuts are saved as `pauses_cut`; a join listed there does not force a change of framing.
   - Parts begin and end between two pictures (`on_frames`). Measured after 12 parts, the sound is 3 ms off.

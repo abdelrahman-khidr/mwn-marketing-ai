@@ -22,12 +22,6 @@ DEFAULTS: dict[str, Any] = {
     "random_caption_styles": True,
     # New clips cut to a closer framing on key lines (2.10.0).
     "key_line_zooms": True,
-    # The pace of new clips (2.11.0): long pauses shortened, a finished sentence
-    # at the end, the strongest line first, and slow zooms between the cuts.
-    "shorter_pauses": True,
-    "clean_endings": True,
-    "strong_openings": True,
-    "slow_zooms": True,
     # New clips get a matching nasheed when the library has any (2.9.57).
     "auto_nasheed": True,
     # How loud that nasheed is, 5 to 100 (2.9.69). 50 is the recommended level.
@@ -85,22 +79,6 @@ def default_nasheed_volume() -> int:
 
 def key_line_zooms_enabled() -> bool:
     return bool(load_settings().get("key_line_zooms", True))
-
-
-def shorter_pauses_enabled() -> bool:
-    return bool(load_settings().get("shorter_pauses", True))
-
-
-def clean_endings_enabled() -> bool:
-    return bool(load_settings().get("clean_endings", True))
-
-
-def strong_openings_enabled() -> bool:
-    return bool(load_settings().get("strong_openings", True))
-
-
-def slow_zooms_enabled() -> bool:
-    return bool(load_settings().get("slow_zooms", True))
 
 
 def random_caption_styles_enabled() -> bool:

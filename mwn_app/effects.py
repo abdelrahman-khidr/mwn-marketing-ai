@@ -6,9 +6,6 @@ The framing changes only in a silence and never next to Arabic. A stitched clip
 changes framing at its joins in the same plan, so its own join zoom
 (``clip_engine.JOIN_PUNCH_IN``) is not used and the two never stack.
 
-Slow zooms (2.11.0) move the picture a little between those cuts. They stand
-still during Arabic.
-
 Times are clip seconds; a plan is made again when the clip's parts change.
 """
 
@@ -411,14 +408,14 @@ def closer_framing(
     }
 
 
-def best_framing(faces, start: float, end: float, most: float, speaker_x: float, sizes=ZOOM_STEPS):
+def best_framing(faces, start: float, end: float, most: float, speaker_x: float):
     """The closest framing for ``start``-``end`` that keeps the face whole, or ``None``.
 
     ``most`` is what the source allows. Where the face was not seen all the
     time only the smallest step is used, with room for every place the face
     has around that time. It takes under 4% off each side.
     """
-    steps = [(min(level, most), room) for level, room in sizes if min(level, most) >= ZOOM_LEAST]
+    steps = [(min(level, most), room) for level, room in ZOOM_STEPS if min(level, most) >= ZOOM_LEAST]
     if not steps:
         return None
     if not faces:
@@ -503,161 +500,6 @@ def plan_zooms(
     return stretches[::-1]
 
 
-# ---------------------------------------------------------------------------
-# Slow zooms
-# ---------------------------------------------------------------------------
-# With slow zooms a closer stretch ends at most this close: 2.14 times the
-# pixels of a 1080p source, 5% more than a zoom that stands still.
-SLOW_MAX_ENLARGEMENT = 2.14
-SLOW_STEPS = ((1.20, 0.72), (1.17, 0.72), *ZOOM_STEPS)
-SLOW_AMOUNT = 1.05  # how much closer a closer stretch gets
-SLOW_AMOUNTS_WIDE = ((1.06, 0.6), (1.05, 0.56), (1.04, 0.54), (1.03, 0.52))
-LEG_SECONDS = 8.0  # one movement, in or out; a longer stretch has more
-LEG_LEAST_SECONDS = 2.0
-FULL_LEG_SECONDS = 5.0  # a shorter movement goes less far, never faster
-
-
-def slow_level(source_height: int | None) -> float:
-    """How close a slow zoom may end, or 1.0 when the source allows no zoom."""
-    if zoom_level(source_height) <= 1.0:
-        return 1.0
-    return round(min(SLOW_STEPS[0][0], int(source_height) * SLOW_MAX_ENLARGEMENT / VIDEO_HEIGHT), 3)
-
-
-def movements(start: float, end: float, still, inwards: bool) -> list[list[float]]:
-    """``[[from, to, place before, place after]]``: 0 is the wide end, 1 the close one.
-
-    Nothing moves in the ``still`` stretches (Arabic); the picture waits where
-    it is and goes on afterwards.
-    """
-    free, begin = [], start
-    for a, b in sorted(still):
-        if b <= begin or a >= end:
-            continue
-        if a > begin:
-            free.append((begin, a))
-        begin = max(begin, b)
-    if begin < end:
-        free.append((begin, end))
-    spans = []
-    for a, b in free:
-        count = max(1, round((b - a) / LEG_SECONDS))
-        if b - a >= LEG_LEAST_SECONDS:
-            spans += [(a + (b - a) * n / count, a + (b - a) * (n + 1) / count) for n in range(count)]
-    legs: list[list[float]] = []
-    place = 0.0 if inwards or not spans else min(1.0, (spans[0][1] - spans[0][0]) / FULL_LEG_SECONDS)
-    for a, b in spans:
-        step = min(1.0, (b - a) / FULL_LEG_SECONDS)
-        after = min(1.0, place + step) if inwards else max(0.0, place - step)
-        legs.append([round(a, 3), round(b, 3), round(place, 4), round(after, 4)])
-        place, inwards = after, after < 0.5
-    return legs
-
-
-def slow_wide(faces, start: float, end: float, speaker_x: float) -> dict[str, float] | None:
-    """Where a slow zoom of the normal framing ends, with the face whole, or ``None``."""
-    half = 1080 / 1920 * 9 / 16 / 2
-    middle = min(1 - half, max(half, speaker_x))
-    near = [face for face in faces if start - 1 <= face["start"] <= end + 1]
-    if not seen_throughout(faces, start, end):
-        near = [face for face in faces if start - 6 <= face["start"] <= end + 6] or faces
-    for level, room in SLOW_AMOUNTS_WIDE:
-        spare = half - half / level
-        if not near:
-            return {"x": round(middle, 5), "y": 0.0, "chin": 0.0, "level": 1.03}
-        crop = closer_framing(near, level, room)
-        if crop is None:
-            continue
-        # It stays inside the normal framing.
-        x = min(middle + spare, max(middle - spare, crop["x"]))
-        if all(abs(face["x"] - x) + room * face["width"] <= half / level for face in near):
-            return {**crop, "x": round(x, 5)}
-    return None
-
-
-def add_slow_zooms(closer, duration: float, faces, speaker_x: float, still):
-    """``(closer, wide)``: the closer stretches and the ones between them, moving.
-
-    A moving stretch has ``legs`` (``movements``) and ``to``, the crop at their
-    close end; its own ``x``, ``y`` and ``level`` are the wide end. Closer
-    stretches move in as the point builds; the normal framing moves out again,
-    except at the start of the clip. The last stretch always moves out.
-    """
-    moving, wide, passed = [], [], 0.0
-    for item in [*closer, None]:
-        until = item["start"] if item else duration
-        if until - passed >= LEG_LEAST_SECONDS:
-            legs = movements(passed, until, still, passed == 0.0 and until < duration)
-            target = slow_wide(faces, passed, until, speaker_x) if legs else None
-            if target:
-                wide.append(
-                    {"start": passed, "end": until, "x": speaker_x, "y": 0.0, "level": 1.0,
-                     "chin": target["chin"], "legs": legs, "to": target}
-                )  # fmt: skip
-        if item is None:
-            break
-        passed = item["end"]
-        close = {key: item[key] for key in ("x", "y", "level")}
-        # A small zoom that also moved would hardly differ from the normal framing.
-        legs = (
-            movements(item["start"], item["end"], still, item["end"] < duration - 0.01)
-            if item["level"] >= 1.13
-            else []
-        )
-        if not legs:
-            moving.append(item)
-            continue
-        level = round(item["level"] / SLOW_AMOUNT, 4)
-        y = item["y"] * (1 - 1 / level) / (1 - 1 / item["level"])
-        half = 1080 / 1920 * 9 / 16 / 2 / level
-        x = min(1 - half, max(half, item["x"]))
-        moving.append(
-            {**item, "x": round(x, 5), "y": round(y, 5), "level": level, "legs": legs, "to": close}
-        )
-    return moving, wide
-
-
-def _slow_filter(stretches, fps: float) -> str:
-    """The FFmpeg filter that moves the picture inside one framing.
-
-    ``perspective`` places the corners between pixels, so a slow movement does
-    not tremble as it does with ``zoompan`` or ``crop``.
-    """
-    pieces: list[tuple[Any, ...]] = []
-    corners = {"left": [], "right": [], "top": [], "bottom": []}
-    for item in stretches:
-        close, base = item["to"], item["level"]
-        size = base / close["level"]
-        width = 1080 / 1920 * 9 / 16  # of a 16:9 source
-        left = ((close["x"] - width / 2 / close["level"]) - (item["x"] - width / 2 / base)) * base / width
-        top = (close["y"] - item["y"]) * base
-        left, top = min(1 - size, max(0.0, left)), min(1 - size, max(0.0, top))
-        spots = {"left": left, "right": left + size - 1, "top": top, "bottom": top + size - 1}
-        for number, (a, b, before, after) in enumerate(item["legs"]):
-            pieces.append((a, b, before, spots, after, number))
-    clock = f"on/{fps:.5f}"
-    for name, full in (("left", "W"), ("right", "W"), ("top", "H"), ("bottom", "H")):
-        text = ""
-        for index in range(len(pieces) - 1, -1, -1):
-            a, b, before, spots, after, _number = pieces[index]
-            share = f"(1-cos(PI*clip(({clock}-({a:.3f}))/{b - a:.3f},0,1)))/2"
-            place = f"{full}*{spots[name]:.6f}*({before:.4f}+{after - before:.4f}*{share})"
-            if not text:
-                text = place
-                continue
-            following = pieces[index + 1]
-            # Between two stretches the other framing is shown: changed there, unseen.
-            limit = following[0] if following[5] else (b + following[0]) / 2
-            text = f"if(lt({clock},{limit:.3f}),{place},{text})"
-        corners[name] = text if name in ("left", "top") else f"{full}+{text}"
-    left, right, top, bottom = (corners[name] for name in ("left", "right", "top", "bottom"))
-    return (
-        f"perspective=x0='{left}':y0='{top}':x1='{right}':y1='{top}':"
-        f"x2='{left}':y2='{bottom}':x3='{right}':y3='{bottom}':"
-        "interpolation=cubic:sense=source:eval=frame"
-    )
-
-
 def stretches_in_part(stretches, offset: float, length: float) -> list[dict[str, Any]]:
     """One part's stretches in its own seconds.
 
@@ -669,14 +511,11 @@ def stretches_in_part(stretches, offset: float, length: float) -> list[dict[str,
     for item in stretches:
         if item["end"] <= offset + 0.002 or item["start"] >= offset + length - 0.002:
             continue
-        own = {
+        found.append({
             **item,
             "start": round(max(0.0, item["start"] - offset), 3),
             "end": 1e5 if item["end"] >= offset + length - 0.05 else round(item["end"] - offset, 3),
-        }
-        if item.get("legs"):
-            own["legs"] = [[a - offset, b - offset, before, after] for a, b, before, after in item["legs"]]
-        found.append(own)
+        })  # fmt: skip
     return found
 
 
@@ -687,21 +526,17 @@ def zoom_filters(
     level: float,
     stretches,
     part: int = 0,
-    wide=(),
-    fps: float = 30.0,
 ) -> list[str]:
     """``filter_complex`` lines: the normal 9:16 crop, and the closer ones over it.
 
-    ``stretches`` (closer) and ``wide`` (slow zooms of the normal framing) are
-    in the seconds of ``source``: a whole clip, or one ``part`` of a stitched
-    clip. Nothing is cut or joined here, so sound and picture cannot drift apart.
+    ``stretches`` are in the seconds of ``source``: a whole clip, or one
+    ``part`` of a stitched clip. Nothing is cut or joined here, so sound and
+    picture cannot drift apart.
     """
     normal = (
         "crop=w='trunc(ih*9/16/2)*2':h='trunc(ih/2)*2':"
         f"x='max(0,min(iw-ow,{speaker_x:.5f}*iw-ow/2))':y=0,scale=1080:1920,setsar=1"
     )
-    if wide:
-        normal += "," + _slow_filter(wide, fps)
     if not stretches or level <= 1.0:
         return [f"[{source}]{normal}[{output}]"]
 
@@ -712,28 +547,25 @@ def zoom_filters(
         return text
 
     # FFmpeg fixes the size of a crop, so every step of zoom has its own.
-    steps: dict[tuple[float, bool], list] = {}
+    steps: dict[float, list] = {}
     for item in stretches:
-        key = (float(item.get("level", level)), bool(item.get("legs")))
-        steps.setdefault(key, []).append(item)
+        steps.setdefault(float(item.get("level", level)), []).append(item)
     names = [f"{part}_{number}" for number in range(len(steps))]
     lines = [
         f"[{source}]split={len(steps) + 1}[wide{part}]" + "".join(f"[near{name}]" for name in names),
         f"[wide{part}]{normal}[base{names[0]}]",
     ]
-    for number, (name, ((size, _moves), group)) in enumerate(zip(names, steps.items())):
+    for number, (name, (size, group)) in enumerate(zip(names, steps.items())):
         # Half a frame early, so rounding never leaves one frame in the old framing.
         shown = "+".join(
             f"gte(t,{item['start'] - 0.004:.3f})*lt(t,{item['end'] - 0.004:.3f})" for item in group
         )
-        moving = [item for item in group if item.get("legs")]
-        moves = f",{_slow_filter(moving, fps)}:enable='{shown}'" if moving else ""
         done = output if number == len(names) - 1 else f"base{names[number + 1]}"
         lines += [
             f"[near{name}]crop=w='trunc(ih*9/16/{size:.4f}/2)*2':h='trunc(ih/{size:.4f}/2)*2':"
             f"x='max(0,min(iw-ow,({by_time('x', group)})*iw-ow/2))':"
             f"y='max(0,min(ih-oh,({by_time('y', group)})*ih))',"
-            f"scale=1080:1920:flags=lanczos,setsar=1{moves}[near_v{name}]",
+            f"scale=1080:1920:flags=lanczos,setsar=1[near_v{name}]",
             f"[base{name}][near_v{name}]overlay=enable='{shown}'[{done}]",
         ]
     return lines

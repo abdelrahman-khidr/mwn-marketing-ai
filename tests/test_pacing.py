@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from mwn_app import clip_engine, pacing
+from mwn_app import clip_engine, pacing, settings
 
 
 def words(text, start=0.0, step=0.5):
@@ -86,6 +86,7 @@ class OpeningTests(unittest.TestCase):
         for text in (
             "And once you put a barrier up, you ruin the identity of everyone.",
             "Once you do that, you ruin the best identity of the whole family.",
+            "The moment you allow for that to happen, the family loses its best identity.",
             "He told you to never lose hope in the mercy of the most merciful.",
             "The Prophet ﷺ never told you to lose hope in the mercy.",
             "You never lose hope قال رسول الله in the best mercy.",
@@ -150,26 +151,48 @@ class PacedClipTests(unittest.TestCase):
         # Stories joined by hand or by ChatGPT change at every join, as before.
         self.assertEqual(clip_engine._closer_parts(parts, None), [n % 2 == 1 for n in range(12)])
 
-    def paced(self, on):
+    def paced(self, broken=None):
         window = {"start": 0.0, "end": 24.0, "duration": 24.0}
         said = [*words("one two three four five six"), *words("seven " * 34, 6.0)]
         entries = [unit(0, 24, "x")]
-        names = ("clean_endings", "strong_openings", "shorter_pauses")
-        with patch.multiple(clip_engine, **{f"{name}_enabled": lambda: on for name in names}):
-            clip_engine.set_pace(window, entries, said, [(3.0, 6.0), (24.0, 30.0)])
+        quiet = [(3.0, 6.0), (24.0, 30.0)]
+        if broken:
+            with patch.object(clip_engine.pacing, broken, side_effect=ValueError("broken")):
+                clip_engine.set_pace(window, entries, said, quiet)
+        else:
+            clip_engine.set_pace(window, entries, said, quiet)
         return clip_engine.apply_pace(window, 30.0)
 
-    def test_switched_off_a_clip_is_made_as_before(self):
-        window = self.paced(False)
-        self.assertNotIn("segments", window)
-        self.assertNotIn("pauses_cut", window)
-        self.assertEqual(window["end"], 27.0)  # the full end buffer
-
-    def test_switched_on_the_pause_and_the_tail_are_shorter(self):
-        window = self.paced(True)
+    def test_the_pause_and_the_tail_are_shorter_without_any_switch(self):
+        window = self.paced()
         self.assertEqual(len(window["segments"]), 2)
         self.assertAlmostEqual(window["end"], 25.0, delta=0.05)
         self.assertAlmostEqual(window["duration"], 22.35, delta=0.1)
+        for name in ("shorter_pauses", "clean_endings", "strong_openings", "slow_zooms"):
+            self.assertNotIn(name, settings.DEFAULTS)
+
+    def test_a_problem_here_never_costs_the_clip(self):
+        for step in ("clean_speech_end", "shorter_tail", "opening_lines", "long_pauses"):
+            window = self.paced(broken=step)
+            self.assertNotIn("segments", window, step)
+            self.assertEqual(window["end"], 27.0, step)  # the full end buffer
+
+    def test_a_clip_that_cannot_be_rendered_is_tried_as_it_was(self):
+        window = {
+            "start": 10.0, "end": 40.0, "duration": 30.0, "zooms": {"on": True, "shown": []},
+            "opening_line": {"start": 30.0, "end": 33.0}, "pauses_cut": [[15.0, 17.0]],
+            "caption_entries": [
+                {"start": 30.0, "end": 33.0, "text": "a", "opening": True},
+                {"start": 10.0, "end": 12.0, "text": "b"},
+                {"start": 30.0, "end": 33.0, "text": "a"},
+            ],
+            "caption_review": [1, 3],
+        }  # fmt: skip
+        plain = clip_engine.without_pace(clip_engine.apply_pace(window, 30.0))
+        self.assertEqual(clip_engine.clip_timeline(plain), [{"start": 10.0, "end": 40.0}])
+        self.assertEqual([cue["text"] for cue in plain["caption_entries"]], ["b", "a"])
+        self.assertEqual((plain["duration"], plain["caption_review"]), (30.0, [2]))
+        self.assertIsNone(clip_engine.without_pace(plain))
 
 
 if __name__ == "__main__":

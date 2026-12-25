@@ -49,7 +49,8 @@ from .semantic_boundaries import clean_segment, skip_opener, validate_candidate
 # listed so a later run finds other moments.
 # v12 (2.9.6): no post copy in this request; it is written only when the user
 # presses "Post text" on a clip they want to publish.
-STORY_MAP_VERSION = "story-map-v12"
+# v13 (2.11.1): a clip without a clean start or end is kept and flagged.
+STORY_MAP_VERSION = "story-map-v13"
 # Stitched clips (2.9.0). The team's editors cut tangents, repetition and
 # asides out of a story and join what is left; until 2.9.0 a clip was one
 # continuous range. Parts stay in spoken order and inside one story (user
@@ -539,9 +540,11 @@ def clips_from_answer(
     """The model's clips that survive the checks, and the ones that did not.
 
     A clip must lie inside a valid story, be one a first-time viewer can
-    follow (``completeness`` is not ``cannot_follow``), and give a 25 s to
-    ``max_seconds`` range once its edges move outward to clean unit edges
-    (``validate_candidate``). A clip is never padded with neighbouring units.
+    follow (``completeness`` is not ``cannot_follow``), and last 25 s to
+    ``max_seconds``. Its edges move outward to clean unit edges
+    (``validate_candidate``) where there are any; where not, the clip is kept
+    with the edges it was given and flagged (``kept_edges``, 2.11.1). A clip
+    is never padded with neighbouring units.
     Kept clips carry ``first`` / ``last`` and the model's own evaluation.
     """
     count = len(entries)
@@ -608,17 +611,22 @@ def clips_from_answer(
         if not all(story["start_unit_id"] <= a <= b <= story["end_unit_id"] for a, b in parts):
             reject("story map", "a part lies outside its story")
             continue
+        asked, edge_note = parts, ""
         if len(parts) > 1:
-            parts, problem = stitched_parts(entries, story, parts, max_seconds)
-            if problem:
+            parts, problem = stitched_parts(entries, story, asked, max_seconds)
+        elif validate_candidate(entries, *asked[0], max_seconds) is None:
+            problem = f"no complete 25-{max_seconds} s range with clean edges"
+        else:
+            problem = ""
+        if problem:
+            # A clean start and end are wanted, but never a reason to lose the clip.
+            parts, edge_note = kept_edges(entries, story, asked, max_seconds)
+            if not parts:
                 reject("story map", problem)
                 continue
         start_note = ""
         if len(parts) == 1:
-            repaired = validate_candidate(entries, parts[0][0], parts[0][1], max_seconds)
-            if repaired is None:
-                reject("story map", f"no complete 25-{max_seconds} s range with clean edges")
-                continue
+            repaired = parts[0] if edge_note else validate_candidate(entries, *parts[0], max_seconds)
             repaired, start_note = reach_back_to_setup(entries, story, repaired, max_seconds)
             parts = [repaired]
         else:
@@ -645,6 +653,8 @@ def clips_from_answer(
                 "missing": missing,
                 # "extended back to the story's set-up" or "starts mid-story".
                 "start_note": start_note,
+                # Which edge is not a clean one, for the person who checks it.
+                "edge_note": edge_note,
                 # Who an opening he/she/they is, from the same answer (2.8.17).
                 "opening_refers_to": str(item.get("opening_refers_to", "")).strip()[:80],
                 "evaluation": {
@@ -694,6 +704,14 @@ def part_edges(entries, story, a, b, inward_start=True, inward_end=True):
     tells him, what are you doing outside?" to "It's 12 o'clock noon.", and
     the user could not tell who was speaking to the Prophet ﷺ (2.9.1).
     """
+    start, end = _clean_sides(entries, story, a, b, inward_start, inward_end)
+    if start is None or end is None or start > end:
+        return None
+    return start, end
+
+
+def _clean_sides(entries, story, a, b, inward_start, inward_end):
+    """``part_edges`` one side at a time: ``None`` for a side with no clean edge."""
     low, high = story["start_unit_id"], story["end_unit_id"]
     a = min(skip_opener(entries, a), b)
 
@@ -710,9 +728,75 @@ def part_edges(entries, story, a, b, inward_start=True, inward_end=True):
     end = find(b, 1, high, "ends_cleanly")
     if end is None and inward_end:
         end = find(b, -1, a, "ends_cleanly")
-    if start is None or end is None or start > end:
-        return None
     return start, end
+
+
+def kept_edges(entries, story, parts, max_seconds):
+    """Parts for a clip that has no clean edges within its length, and a note.
+
+    A clip used to be left out then: 60 of 229 suggestions in 39 talks
+    (2.11.1). Each edge is the clean one where there is one that fits, and
+    otherwise the one that was asked for, which lies between two words. The
+    end moves on when the speaker continues with a "but", and either end moves
+    out of an Arabic quote. ``([], "")`` when the length itself does not fit.
+    """
+    count = len(parts)
+    options = []
+    for number, (a, b) in enumerate(parts):
+        start, end = _clean_sides(entries, story, a, b, number > 0, number < count - 1)
+        asked = (min(skip_opener(entries, a), b), b)
+        clean = (asked[0] if start is None else start, b if end is None else end)
+        options.append((clean, asked) if clean[0] <= clean[1] else (asked, asked))
+
+    def fits(tried):
+        return 25 <= parts_seconds(entries, tried) <= max_seconds and all(
+            parts_seconds(entries, [part]) >= MIN_SEGMENT_SECONDS for part in tried
+        )
+
+    # A clean end matters more than a clean start.
+    for start_from, end_from in ((0, 0), (1, 0), (0, 1), (1, 1)):
+        tried = [(option[start_from][0], option[end_from][1]) for option in options]
+        if any(a > b for a, b in tried):
+            continue
+        tried = _merged_parts(entries, tried)
+        if fits(tried):
+            break
+    else:
+        return [], ""
+    for _step in range(3):
+        first, last = tried[0][0], tried[-1][1]
+        moved = list(tried)
+        if quote_gate(entries, *tried[0]).startswith("starts") and first > story["start_unit_id"]:
+            moved[0] = (first - 1, moved[0][1])
+        follows = str(entries[last + 1]["text"]) if last + 1 < len(entries) else ""
+        if follows and (
+            _opens_with_qualifier(follows)
+            or quote_gate(entries, *tried[-1]).startswith("ends")
+        ):
+            moved[-1] = (moved[-1][0], last + 1)
+        if moved == tried or not fits(moved):
+            break
+        tried = moved
+    rough = []
+    if not entries[tried[0][0]].get("starts_cleanly", False):
+        rough.append("start")
+    if not entries[tried[-1][1]].get("ends_cleanly", False):
+        rough.append("end")
+    where = " and ".join(rough) or "cuts"
+    return tried, f"no clean break was found for its {where}; check the first and last words"
+
+
+def _merged_parts(entries, parts):
+    """The parts, joined into one where they touch or leave out too little."""
+    merged: list[tuple[int, int]] = []
+    for a, b in parts:
+        if merged:
+            gap = float(entries[a]["start"]) - float(entries[merged[-1][1]]["end"])
+            if a <= merged[-1][1] + 1 or gap < MIN_CUT_SECONDS:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                continue
+        merged.append((a, b))
+    return merged
 
 
 def stitched_parts(
@@ -738,14 +822,7 @@ def stitched_parts(
         if repaired is None:
             return [], f"part {number} has no clean start or end inside its story"
         cleaned.append(repaired)
-    merged: list[tuple[int, int]] = []
-    for a, b in cleaned:
-        if merged:
-            gap = float(entries[a]["start"]) - float(entries[merged[-1][1]]["end"])
-            if a <= merged[-1][1] + 1 or gap < MIN_CUT_SECONDS:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
-                continue
-        merged.append((a, b))
+    merged = _merged_parts(entries, cleaned)
     for number, (a, b) in enumerate(merged, 1):
         if float(entries[b]["end"]) - float(entries[a]["start"]) < MIN_SEGMENT_SECONDS:
             return [], f"part {number} is shorter than {MIN_SEGMENT_SECONDS:.0f} s"

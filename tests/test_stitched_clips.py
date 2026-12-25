@@ -169,8 +169,28 @@ class StitchedChoiceTests(unittest.TestCase):
         chosen, rejected = choose(
             entries, [stitched([(8, 12), (16, 19)])], story=whole_story(7, 19)
         )
-        self.assertEqual(chosen, [])
-        self.assertEqual(rejected[0]["reason"], "part 1 has no clean start or end inside its story")
+        # Kept where it was asked to start, and flagged (2.11.1).
+        self.assertEqual(rejected, [])
+        self.assertEqual(chosen[0]["segments"][0][0], 8)
+        self.assertIn("no clean break was found for its start", chosen[0]["edge_note"])
+
+    def test_a_clip_is_never_lost_for_its_edges(self):
+        entries = talk()
+        for unit in entries:
+            unit["starts_cleanly"] = unit["ends_cleanly"] = False
+        chosen, rejected = choose(entries, [stitched(THREE_PARTS)])
+        self.assertEqual(rejected, [])
+        self.assertEqual([tuple(part) for part in chosen[0]["segments"]], THREE_PARTS)
+        self.assertIn("start and end", chosen[0]["edge_note"])
+
+    def test_a_rough_end_goes_on_to_the_but(self):
+        entries = talk()
+        for unit in entries:
+            unit["ends_cleanly"] = False
+        entries[13]["text"] = "But only if you are sincere about it."
+        story = {"start_unit_id": 0, "end_unit_id": 19}
+        parts, _note = sc.kept_edges(entries, story, [(0, 12)], 120)
+        self.assertEqual(parts, [(0, 13)])
 
     def test_prompt_aims_under_the_limit(self):
         self.assertIn(f"aim {sc.STITCH_MARGIN_SECONDS} s under it", sc.STORY_CLIPS_SYSTEM)

@@ -153,7 +153,7 @@ class ClipEditor(QMainWindow):
         self._reset_cuts = True
         self.cuts = CutList()
         self.saved_sound = audio_mix.normalized({})
-        self.saved_zooms = self.saved_slow = False
+        self.saved_zooms = False
         # Set by the app's first message. An app that was open during an update
         # never sends it and would misread this window's saves.
         self.connected = False
@@ -276,13 +276,6 @@ class ClipEditor(QMainWindow):
         )
         self.zooms.toggled.connect(self._update_save_label)
         row.addWidget(self.zooms)
-        # And the slow zooms (2.11.0).
-        self.slow_zooms = QCheckBox("Slow zooms", self)
-        self.slow_zooms.setToolTip(
-            "The picture moves slowly in and out, and stands still during Arabic."
-        )
-        self.slow_zooms.toggled.connect(self._update_save_label)
-        row.addWidget(self.slow_zooms)
         # On (default): saving gives the captions a new random look. Off:
         # edits and trims keep the clip's current look (2.9.15).
         self.new_style = QCheckBox("New random caption style", self)
@@ -663,7 +656,7 @@ class ClipEditor(QMainWindow):
             self.about = str(payload.get("about") or "")
             self.used = list(payload.get("used") or [])
             self._show_sound(payload.get("sound"))
-            self._show_zooms(payload.get("zooms"), payload.get("slow_zooms"))
+            self._show_zooms(payload.get("zooms"))
         elif kind == "progress":
             self._set_status(payload.get("message", "Working…"))
         elif kind == "done":
@@ -677,7 +670,7 @@ class ClipEditor(QMainWindow):
             if "sound" in payload:
                 self._show_sound(payload["sound"])
             if "zooms" in payload:
-                self._show_zooms(payload["zooms"], payload.get("slow_zooms"))
+                self._show_zooms(payload["zooms"])
             self._load_media(reset_cuts=True)
             self._update_save_label()
             message = payload.get("message", "Saved.")
@@ -711,10 +704,9 @@ class ClipEditor(QMainWindow):
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         box.open()
 
-    def _show_zooms(self, on, slow):
-        self.saved_zooms, self.saved_slow = bool(on), bool(slow)
+    def _show_zooms(self, on):
+        self.saved_zooms = bool(on)
         self.zooms.setChecked(self.saved_zooms)
-        self.slow_zooms.setChecked(self.saved_slow)
 
     # ---- media
     def _load_media(self, reset_cuts=False):
@@ -1245,9 +1237,8 @@ class ClipEditor(QMainWindow):
             self.new_style.isChecked(),
             self._sound() != self.saved_sound,
             len(ranges) > 1,
-            self.zooms.isChecked() != self.saved_zooms
-            or self.slow_zooms.isChecked() != self.saved_slow,
-            self.saved_zooms or self.saved_slow,
+            self.zooms.isChecked() != self.saved_zooms,
+            self.saved_zooms,
         )
 
     def _update_save_label(self):
@@ -1285,7 +1276,6 @@ class ClipEditor(QMainWindow):
             self.timeline,
             self.nasheed_list,
             self.zooms,
-            self.slow_zooms,
         ):
             widget.setEnabled(not busy)
         self._refresh_cut_buttons()
@@ -1348,7 +1338,6 @@ class ClipEditor(QMainWindow):
                 "duration": duration,
                 "new_style": self.new_style.isChecked(),
                 "zooms": self.zooms.isChecked(),
-                "slow_zooms": self.slow_zooms.isChecked(),
                 "sound": sound,
             }
         )
