@@ -156,10 +156,87 @@ class ZoomTimingTests(unittest.TestCase):
         self.assertIn("[part1]split=2", with_zooms)
         self.assertIn("lt(t,99999.996)", with_zooms)
 
-    def test_source_and_clip_times_agree_over_a_join(self):
+    def test_a_plan_saved_by_2_10_is_used_again(self):
         parts = [{"start": 100.0, "end": 110.0}, {"start": 200.0, "end": 210.0}]
-        moved = effects.to_source([{"start": 4, "end": 10, "x": 1}, {"start": 14, "end": 20, "x": 1}], parts)
-        self.assertEqual([(m["start"], m["end"]) for m in moved], [(104, 110), (204, 210)])
+        closer = [{"start": 104, "end": 110, "x": 0.5, "y": 0, "level": 1.15, "chin": 0.6}]
+        window = {"zooms": {"on": True, "parts": parts, "level": 1.15, "closer": closer}}
+        plan = clip_engine._plan_zooms("ffmpeg", "source.mp4", window, parts)
+        self.assertEqual([(s["start"], s["end"]) for s in plan["shown"]], [(4, 10)])
+
+    def test_plain_english_is_not_taken_for_recitation(self):
+        for text in ("They've studied these things.", "unprotected integration and generations"):
+            self.assertFalse(effects.arabic_in_latin(text), text)
+        for text in ("inna lillahi wa inna ilayhi rajiun", "Qala fa-akhadha Walam yastanqisna"):
+            self.assertTrue(effects.arabic_in_latin(text), text)
+
+    def test_a_change_hides_a_shortened_pause_without_rapid_cutting(self):
+        near = effects.plan_zooms(
+            30, [6, 12, 18, 24], [], lambda a, b: 1.0, lambda a, b: dict(self.FRAME),
+            shortened=[5.0, 5.8, 13.5, 21.0],
+        )  # fmt: skip
+        edges = [0, *(t for item in near for t in (item["start"], item["end"])), 30]
+        self.assertIn(13.5, edges)
+        self.assertIn(21.0, edges)
+        self.assertTrue(all(b == a or b - a >= 3.0 for a, b in zip(edges, edges[1:])), edges)
+
+
+class SlowZoomTests(unittest.TestCase):
+    FACES = [face(t) for t in range(0, 41, 2)]
+
+    def plan(self, still=(), faces=None, level=1.2):
+        closer = [
+            {"start": 6.0, "end": 12.0, "x": 0.5, "y": 0.06, "chin": 0.6, "level": level},
+            {"start": 18.0, "end": 24.0, "x": 0.5, "y": 0.06, "chin": 0.6, "level": level},
+        ]
+        return effects.add_slow_zooms(
+            closer, 40.0, self.FACES if faces is None else faces, 0.5, list(still)
+        )
+
+    def test_closer_stretches_move_in_and_the_clip_ends_moving_out(self):
+        closer, wide = self.plan()
+        for item in closer:
+            self.assertEqual((item["legs"][0][2], item["legs"][-1][3]), (0.0, 1.0))
+            self.assertLess(item["level"], item["to"]["level"])
+        self.assertEqual([(w["start"], w["end"]) for w in wide], [(0, 6), (12, 18), (24, 40)])
+        self.assertLess(wide[0]["legs"][0][2], wide[0]["legs"][0][3])  # in at the start
+        self.assertGreater(wide[1]["legs"][0][2], wide[1]["legs"][0][3])
+
+    def test_the_picture_stands_still_during_arabic(self):
+        closer, wide = self.plan(still=[(8, 11), (26, 33)])
+        for item in [*closer, *wide]:
+            for a, b, _before, _after in item.get("legs", ()):
+                self.assertFalse(a < 11 and b > 8 or a < 33 and b > 26, (a, b))
+        self.assertEqual(effects.movements(0, 10, [(0, 10)], True), [])
+
+    def test_movements_join_up_and_are_never_fast(self):
+        for inwards in (True, False):
+            legs = effects.movements(0, 30, [(9, 12)], inwards)
+            for before, after in zip(legs, legs[1:]):
+                self.assertEqual(before[3], after[2])
+            for a, b, start, end in legs:
+                self.assertLessEqual(abs(end - start), (b - a) / effects.FULL_LEG_SECONDS + 0.001)
+                self.assertTrue(0 <= start <= 1 and 0 <= end <= 1)
+
+    def test_the_moving_picture_keeps_the_face_whole(self):
+        faces = [face(t, x=0.47 if t % 4 else 0.53) for t in range(0, 41, 2)]
+        target = effects.slow_wide(faces, 0, 10, 0.5)
+        half = 9 / 16 * 9 / 16 / 2 / target["level"]
+        for item in faces:
+            self.assertGreater(item["x"] - item["width"] / 2, target["x"] - half)
+            self.assertLess(item["x"] + item["width"] / 2, target["x"] + half)
+        # At the edge of the normal framing there is no room to come closer.
+        self.assertIsNone(effects.slow_wide([face(t, x=0.62) for t in range(0, 12, 2)], 0, 10, 0.5))
+
+    def test_a_soft_source_does_not_move(self):
+        self.assertEqual(effects.slow_level(720), 1.0)
+        self.assertEqual(effects.slow_level(1080), 1.2)
+
+    def test_the_filter_starts_and_ends_at_the_right_corners(self):
+        closer, wide = self.plan()
+        lines = " ".join(effects.zoom_filters("in", "out", 0.5, 1.15, closer, 0, wide, 30.0))
+        self.assertEqual(lines.count("perspective="), 2)
+        self.assertIn("enable=", lines)
+        self.assertNotIn("zoompan", lines)
 
 
 class CaptionsAreUntouchedTests(unittest.TestCase):
@@ -199,6 +276,7 @@ class SavedClipTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             seen, clip = self.rerender(folder)
         self.assertEqual(seen["seed"], "p2-abc")
+        self.assertFalse(clip_engine.has_slow_zooms(clip))
         for field in clip_engine.ZOOM_FIELDS:
             self.assertNotIn(field, seen["window"])
             self.assertNotIn(field, clip)

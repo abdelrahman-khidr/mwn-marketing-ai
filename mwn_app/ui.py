@@ -32,10 +32,14 @@ from .config import (
 from .progress import Progress
 from .settings import (
     auto_nasheed_enabled,
+    clean_endings_enabled,
     current_theme,
     key_line_zooms_enabled,
     random_caption_styles_enabled,
     save_settings,
+    shorter_pauses_enabled,
+    slow_zooms_enabled,
+    strong_openings_enabled,
 )
 from .setup_page import SetupPage
 from .themes import LABELS as THEME_LABELS
@@ -629,6 +633,47 @@ def _run_window(restore=None):
                 lambda: save_settings(key_line_zooms=bool(self.key_line_zooms.get())),
                 row=clip_look,
             )
+
+            def saved_option(key, enabled, text, hint, row):
+                """An option that is only a saved setting."""
+                variable = tk.BooleanVar(value=enabled())
+                return option(
+                    text, variable, hint, lambda: save_settings(**{key: bool(variable.get())}), row=row
+                )
+
+            self.pace_checks = [
+                saved_option(
+                    "slow_zooms",
+                    slow_zooms_enabled,
+                    "Slow zooms",
+                    "The picture moves slowly in and out between the cuts, and stands still "
+                    "during Arabic",
+                    clip_look,
+                ),
+                saved_option(
+                    "shorter_pauses",
+                    shorter_pauses_enabled,
+                    "Shorter pauses",
+                    "Silences over 0.6 seconds become about a third of a second. No word is cut, "
+                    "and pauses beside Arabic stay",
+                    clip_look,
+                ),
+                saved_option(
+                    "strong_openings",
+                    strong_openings_enabled,
+                    "Strongest line first",
+                    "When a later line is strong and clear by itself, the clip plays it first. "
+                    "Most clips have no such line and open as usual",
+                    clip_options,
+                ),
+                saved_option(
+                    "clean_endings",
+                    clean_endings_enabled,
+                    "Clean endings",
+                    "Ends on a finished sentence, at most a second after the last word",
+                    clip_look,
+                ),
+            ]
             self.auto_nasheed = tk.BooleanVar(value=auto_nasheed_enabled())
 
             def save_auto_nasheed():
@@ -1104,6 +1149,7 @@ def _run_window(restore=None):
                 self.longer_check,
                 self.random_styles_check,
                 self.key_line_zooms_check,
+                *self.pace_checks,
                 self.nasheed_check,
             ):
                 check.configure(state=state, cursor="hand2" if state == "normal" else "arrow")
@@ -2746,13 +2792,15 @@ def _run_window(restore=None):
             clip_path = Path(clip.get("path") or "")
             project_dir = Path(clip.get("project_dir") or clip_path.parent)
             try:
+                from .clip_engine import talk_parts
+
                 payload = json.loads((project_dir / "transcript.json").read_text(encoding="utf-8"))
                 text = clip_transcript_text(
                     payload.get("segments", []),
                     clip["start"],
                     clip["end"],
                     str(clip.get("title") or ""),
-                    parts=clip.get("segments"),
+                    parts=talk_parts(clip) if clip.get("segments") else None,
                 )
                 target = clip_path.with_name(f"{clip_path.stem} transcript.txt")
                 target.write_text(text, encoding="utf-8")
@@ -2795,6 +2843,10 @@ def _run_window(restore=None):
                 f"• Longer clips (up to {LONG_CLIP_SECONDS} sec): {on_off(longer)}\n"
                 f"• Random caption styles: {on_off(random_caption_styles_enabled())}\n"
                 f"• Zooms on key lines: {on_off(key_line_zooms_enabled())}\n"
+                f"• Slow zooms: {on_off(slow_zooms_enabled())}\n"
+                f"• Shorter pauses: {on_off(shorter_pauses_enabled())}\n"
+                f"• Strongest line first: {on_off(strong_openings_enabled())}\n"
+                f"• Clean endings: {on_off(clean_endings_enabled())}\n"
                 f"• Add a nasheed from your library: {on_off(auto_nasheed_enabled())}"
             )
             if redo:
@@ -3596,6 +3648,7 @@ def _run_window(restore=None):
                 {
                     "type": "clip",
                     "zooms": bool((clip.get("zooms") or {}).get("on")),
+                    "slow_zooms": bool((clip.get("zooms") or {}).get("slow")),
                     "sound": clip.get("sound") or {},
                     "about": about_clip(clip),
                     "used": other_nasheeds(),
@@ -3623,6 +3676,7 @@ def _run_window(restore=None):
                         from .clip_engine import (
                             cut_caption_srt,
                             cut_clip,
+                            has_slow_zooms,
                             has_zooms,
                             rerender_clip,
                             trim_rendered_clip,
@@ -3639,6 +3693,7 @@ def _run_window(restore=None):
                         # from the window.
                         new_style = bool(request.get("new_style", True))
                         zooms = bool(request.get("zooms", has_zooms(clip)))
+                        slow = bool(request.get("slow_zooms", has_slow_zooms(clip)))
                         # Without the talk's video a trim can only cut the
                         # finished clip.
                         from_source = Path(str(clip.get("source_video") or "")).is_file()
@@ -3651,8 +3706,8 @@ def _run_window(restore=None):
                             new_style,
                             sound != old_sound,
                             len(ranges) > 1,
-                            zooms != has_zooms(clip),
-                            has_zooms(clip) and from_source,
+                            zooms != has_zooms(clip) or slow != has_slow_zooms(clip),
+                            (has_zooms(clip) or has_slow_zooms(clip)) and from_source,
                         )
 
                         def progress(fraction, label):
@@ -3688,7 +3743,11 @@ def _run_window(restore=None):
                                 edited = cut_caption_srt(edited, ranges)
                             updated["caption_review"] = []
                             if plan["zooms_changed"]:
-                                updated["zooms"] = {**(updated.get("zooms") or {}), "on": zooms}
+                                updated["zooms"] = {
+                                    **(updated.get("zooms") or {}),
+                                    "on": zooms,
+                                    "slow": slow,
+                                }
                             rerender_clip(
                                 updated["source_video"],
                                 updated,
@@ -3743,6 +3802,7 @@ def _run_window(restore=None):
                                 "message": message + warning + " The clip stays open here.",
                                 "sound": updated.get("sound") or {},
                                 "zooms": has_zooms(updated),
+                                "slow_zooms": has_slow_zooms(updated),
                                 "warning": bool(warning),
                             }
                         )

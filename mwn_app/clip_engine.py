@@ -18,7 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from . import audio_mix, caption_styles, chatgpt, effects, jobs, story_clips
+from . import audio_mix, caption_styles, chatgpt, effects, jobs, pacing, story_clips
 from .clip_context import (
     annotate_caption_entries,
     annotate_pronoun,
@@ -41,8 +41,12 @@ from .semantic_boundaries import (
 )
 from .settings import (
     auto_nasheed_enabled,
+    clean_endings_enabled,
     key_line_zooms_enabled,
     random_caption_styles_enabled,
+    shorter_pauses_enabled,
+    slow_zooms_enabled,
+    strong_openings_enabled,
 )
 from .utilities import _caption_words, caption_cues_for_range, limit_cue_words
 
@@ -1779,8 +1783,15 @@ def _choose_windows(
 
 
 def _clip_spans(clip):
-    """The source-second ranges a clip plays: its kept parts, or start-end."""
+    """The source-second ranges a clip plays: its kept parts, or start-end.
+
+    The opening line and shortened pauses (2.11.0) do not split them.
+    """
     parts = clip.get("segments") or []
+    try:
+        parts = talk_parts(clip) if parts else []
+    except (KeyError, TypeError, ValueError):
+        pass
     spans = []
     for part in parts:
         try:
@@ -2566,6 +2577,47 @@ def timeline_duration(parts):
     return sum(part["end"] - part["start"] for part in parts)
 
 
+def talk_parts(clip):
+    """The parts of the talk a clip was made of, without the opening line in
+    front and with the shortened pauses closed again (2.11.0)."""
+    joined = []
+    for part in pacing.split_opening(clip_timeline(clip))[1]:
+        if joined and pacing.is_shortened_pause(joined[-1], part, clip.get("pauses_cut")):
+            joined[-1]["end"] = part["end"]
+        else:
+            joined.append(dict(part))
+    return joined
+
+
+def captions_on_timeline(cues, parts):
+    """``cues_on_timeline`` for a clip with an opening line or shortened pauses.
+
+    The opening line has its own cues (``"opening"``). A cue with a shortened
+    pause inside it stays one cue.
+    """
+    opening, body = pacing.split_opening(parts)
+    moved, offset, latest = [], 0.0, None
+    for number, part in enumerate(parts):
+        for index, cue in enumerate(cues):
+            if bool(cue.get("opening")) != (number < len(opening)):
+                continue
+            left = max(float(cue["start"]), part["start"])
+            right = min(float(cue["end"]), part["end"])
+            if right - left <= 0.01:
+                continue
+            start = round(left - part["start"] + offset, 3)
+            end = round(right - part["start"] + offset, 3)
+            if latest == index and start - moved[-1]["end"] < 0.05:
+                moved[-1]["end"] = end
+                continue
+            moved.append(
+                {**{k: v for k, v in cue.items() if k != "opening"}, "start": start, "end": end}
+            )
+            latest = index
+        offset += part["end"] - part["start"]
+    return moved
+
+
 def cues_on_timeline(cues, parts):
     """Source-time caption cues moved onto the joined clip's own timeline.
 
@@ -2613,7 +2665,7 @@ def trimmed_clip(clip, left, right):
     updated = dict(clip)
     if clip.get("segments"):
         parts = trim_timeline(clip_timeline(clip), left, right)
-        updated["start"] = parts[0]["start"]
+        updated["start"] = pacing.split_opening(parts)[1][0]["start"]
         updated["end"] = parts[-1]["end"]
         if len(parts) > 1:
             updated["segments"] = parts
@@ -2644,7 +2696,8 @@ def cut_clip(clip, ranges):
                     parts[-1]["end"] = part["end"]
                 else:
                     parts.append(part)
-        updated = {**clip, "start": parts[0]["start"], "end": parts[-1]["end"]}
+        body = pacing.split_opening(parts)[1]
+        updated = {**clip, "start": body[0]["start"], "end": body[-1]["end"]}
         updated["segments"] = parts if len(parts) > 1 else []
         updated["duration"] = timeline_duration(parts)
         updated["caption_review"] = []
@@ -2686,27 +2739,55 @@ def _vertical_crop(speaker_x, zoom=1.0):
     )
 
 
-def stitch_filters(parts, speaker_x, with_audio, origin, zooms=None):
+def _closer_parts(parts, cuts):
+    """Which parts get the closer framing when there are no zooms.
+
+    Every second one. A join that only shortens a pause (2.11.0) changes the
+    framing when the last change was a few seconds ago, not more often.
+    """
+    closer, held = [False], parts[0]["end"] - parts[0]["start"]
+    for before, part in zip(parts, parts[1:]):
+        change = held >= effects.HOLD_SECONDS[0] or not pacing.is_shortened_pause(before, part, cuts)
+        closer.append(closer[-1] != change)
+        held = part["end"] - part["start"] + (0.0 if change else held)
+    return closer
+
+
+def stitch_filters(parts, speaker_x, with_audio, origin, zooms=None, opening=0, cuts=None):
     """``filter_complex`` lines that cut each part and join them.
 
     ``origin`` is the source time the input was opened at (``-ss``). Returns
     ``(lines, video_label, audio_label)``; the labels name the joined streams.
     With ``zooms`` the zooms on key lines set the framing of every part, joins
     included, instead of the closer framing of every second part (2.10.0).
+    The first ``opening`` parts come from inputs 1, 2 …, each opened at its own
+    start: read from the main input, everything before them would have to wait
+    in memory. ``cuts`` are the shortened pauses (2.11.0).
     """
     lines, inputs, passed = [], [], 0.0
+    closer = _closer_parts(parts, cuts)
     for number, part in enumerate(parts):
-        start = max(0.0, part["start"] - origin)
-        end = max(start, part["end"] - origin)
-        zoom = JOIN_PUNCH_IN if number % 2 else 1.0
-        cut = f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS"
+        source = number + 1 if number < opening else 0
+        opened = part["start"] if number < opening else origin
+        start = max(0.0, part["start"] - opened)
+        end = max(start, part["end"] - opened)
+        zoom = JOIN_PUNCH_IN if closer[number] else 1.0
+        cut = f"[{source}:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS"
         if zooms:
             length = part["end"] - part["start"]
             near = effects.stretches_in_part(zooms["shown"], passed, length)
+            wide = effects.stretches_in_part(zooms.get("wide") or [], passed, length)
             passed += length
             lines.append(f"{cut}[part{number}]")
             lines += effects.zoom_filters(
-                f"part{number}", f"v{number}", speaker_x, zooms["level"], near, number
+                f"part{number}",
+                f"v{number}",
+                speaker_x,
+                zooms["level"],
+                near,
+                number,
+                wide,
+                zooms.get("fps") or 30.0,
             )
         else:
             lines.append(f"{cut},{_vertical_crop(speaker_x, zoom)}[v{number}]")
@@ -2715,7 +2796,7 @@ def stitch_filters(parts, speaker_x, with_audio, origin, zooms=None):
             length = end - start
             fade = min(JOIN_FADE_SECONDS, length / 4)
             lines.append(
-                f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
+                f"[{source}:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
                 f"afade=t=in:st=0:d={fade:.3f},"
                 f"afade=t=out:st={max(0.0, length - fade):.3f}:d={fade:.3f}[a{number}]"
             )
@@ -2728,8 +2809,8 @@ def stitch_filters(parts, speaker_x, with_audio, origin, zooms=None):
     return lines, "joined_v", "joined_a" if with_audio else None
 
 
-def _source_height(ffmpeg, source):
-    """Height of the source picture in pixels, or ``None``."""
+def _source_picture(ffmpeg, source):
+    """``(height in pixels or None, pictures per second)`` of the source video."""
     try:
         probe = subprocess.run(
             [ffmpeg, "-hide_banner", "-i", os.path.abspath(source)],
@@ -2742,9 +2823,13 @@ def _source_height(ffmpeg, source):
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, 30.0
     size = re.search(r"Video:.*?\b\d{2,5}x(\d{2,5})\b", probe.stderr or "")
-    return int(size.group(1)) if size else None
+    rate = re.search(r"Video:.*?\b(\d+(?:\.\d+)?) fps", probe.stderr or "")
+    fps = float(rate.group(1)) if rate else 30.0
+    # "29.97" and "23.98" are short for 30000/1001 and 24000/1001.
+    fps = round(fps) * 1000 / 1001 if abs(fps - round(fps) * 1000 / 1001) < 0.006 else fps
+    return (int(size.group(1)) if size else None), (fps if fps > 1 else 30.0)
 
 
 def units_in_parts(units, parts):
@@ -2792,61 +2877,89 @@ def _faces_on_clip(window, parts):
 
 
 def _plan_zooms(ffmpeg, source, window, parts):
-    """The zooms on key lines for one render (2.10.0), or ``None``.
+    """The zooms for one render, or ``None``: on key lines (2.10.0) and slow (2.11.0).
 
-    Returns ``{"level", "shown"}`` with the closer stretches in clip seconds.
-    The plan is saved in ``window`` in source seconds, and made again only
-    when the clip's parts have changed.
+    Returns the plan: ``shown`` are the closer stretches and ``wide`` the slow
+    zooms of the normal framing, in clip seconds. It is saved in ``window``
+    and made again only when the clip's parts or the wanted zooms have changed.
     """
     wanted = window.get("zooms") or {}
-    if not wanted.get("on"):
+    cuts_framing, slow = bool(wanted.get("on")), bool(wanted.get("slow"))
+    if not (cuts_framing or slow):
         return None
-    if wanted.get("parts") == parts and "closer" in wanted:
+    made = [cuts_framing, slow]
+    if wanted.get("parts") == parts and "shown" in wanted and wanted.get("made") == made:
         plan = dict(wanted)
+    elif wanted.get("parts") == parts and "closer" in wanted and made == [True, False]:
+        # Saved by 2.10.0, in seconds of the talk.
+        plan = {**wanted, "shown": cues_on_timeline(wanted["closer"], parts)}
     else:
-        level = effects.zoom_level(_source_height(ffmpeg, source))
-        faces, closer = _faces_on_clip(window, parts), []
-        units = window.get("units") or []
+        height, fps = _source_picture(ffmpeg, source)
+        level = effects.zoom_level(height)
+        faces, closer, wide = _faces_on_clip(window, parts), [], []
+        units, words = window.get("units") or [], window.get("words") or []
         if level > 1.0:
             said = [
                 (unit["start"], unit["end"], effects.line_strength(str(unit["text"])))
                 for unit in cues_on_timeline(units, parts)
             ]
+            speaker_x = window["speaker_center_x"]
+            most = effects.slow_level(height) if slow else level
+            sizes = effects.SLOW_STEPS if slow else effects.ZOOM_STEPS
 
             def strength(a, b):
                 overlaps = (max(0.0, min(b, end) - max(a, start)) * value for start, end, value in said)
                 return sum(overlaps) / max(0.1, b - a)
 
             def framing(a, b):
-                return effects.best_framing(faces, a, b, level, window["speaker_center_x"])
+                return effects.best_framing(faces, a, b, most, speaker_x, sizes)
 
-            joins, passed = [], 0.0
-            for part in parts[:-1]:
+            joins, shortened, passed = [], [], 0.0
+            for part, after in zip(parts, parts[1:]):
                 passed += part["end"] - part["start"]
-                joins.append(round(passed, 3))
-            moments, inside = effects.cut_moments(
-                ffmpeg, source, units, window.get("words") or [], parts
+                pause = pacing.is_shortened_pause(part, after, window.get("pauses_cut"))
+                (shortened if pause else joins).append(round(passed, 3))
+            moments, inside = (
+                effects.cut_moments(ffmpeg, source, units, words, parts)
+                if cuts_framing
+                else ([], set())
             )
+            duration = round(timeline_duration(parts), 3)
             closer = effects.plan_zooms(
-                round(timeline_duration(parts), 3), moments, joins, strength, framing, inside
+                duration, moments, joins, strength, framing, inside, shortened
             )
+            if slow:
+                passages = [
+                    {"start": a, "end": b} for a, b in effects.arabic_passages(words, units)
+                ]
+                still = [
+                    (cue["start"], cue["end"]) for cue in cues_on_timeline(passages, parts)
+                ]
+                closer, wide = effects.add_slow_zooms(closer, duration, faces, speaker_x, still)
         plan = {
-            "on": True,
+            "on": cuts_framing,
+            "slow": slow,
+            "made": made,
             "parts": parts,
             "level": level,
-            "closer": effects.to_source(closer, parts),
+            "fps": fps,
+            "shown": closer,
+            "wide": wide,
         }
     window["zooms"] = plan
-    shown = cues_on_timeline(plan["closer"], parts)
-    return {"level": plan["level"], "shown": shown} if shown else None
+    return plan if plan["shown"] or plan.get("wide") else None
 
 
 def has_zooms(clip):
     return bool((clip.get("zooms") or {}).get("on"))
 
 
-# What the zooms save with a clip.
-ZOOM_FIELDS = ("zooms", "face_track")
+def has_slow_zooms(clip):
+    return bool((clip.get("zooms") or {}).get("slow"))
+
+
+# What the zooms and the pace save with a clip.
+ZOOM_FIELDS = ("zooms", "face_track", "pauses_cut")
 
 
 def _render_one(
@@ -2877,14 +2990,17 @@ def _render_one(
     window with ``segments`` is a stitched clip (2.9.0): its parts are cut
     and joined, and the captions follow the joined timeline.
 
-    ``window["zooms"]`` asks for the zooms on key lines (2.10.0). A window
-    without it, like a clip made earlier, is rendered as before.
+    ``window["zooms"]`` asks for the zooms on key lines (2.10.0) and slow
+    zooms (2.11.0). A window without it, like a clip made earlier, is rendered
+    as before.
     """
     start, end = window["start"], window["end"]
     parts = clip_timeline(window)
     stitched = len(parts) > 1
+    opening, body = pacing.split_opening(parts)
     if not cues_on_clip_time:
-        entries = cues_on_timeline(entries, parts)
+        paced = opening or window.get("pauses_cut")
+        entries = (captions_on_timeline if paced else cues_on_timeline)(entries, parts)
     if caption_style_seed is None:
         caption_style_seed = (
             caption_styles.new_seed(avoid=list(avoid_style_seeds or ()))
@@ -2907,10 +3023,10 @@ def _render_one(
 
     report_progress(0.01)
     face_bottom = window.get("speaker_face_bottom")
-    if has_zooms(window):
+    if has_zooms(window) or has_slow_zooms(window):
         if window.get("face_track") is None:
             window["face_track"] = effects.track_faces(
-                ffmpeg, source, parts, lambda fraction: report_progress(0.01 + 0.11 * fraction)
+                ffmpeg, source, talk_parts(window), lambda fraction: report_progress(0.01 + 0.11 * fraction)
             )
         usual = sorted(face["x"] for face in window["face_track"])
         if usual:
@@ -2933,8 +3049,9 @@ def _render_one(
     report_progress(0.17)
     cues = [item for item in entries if item["end"] > 0 and item["start"] < duration]
     zooms = _plan_zooms(ffmpeg, source, window, parts)
+    framed = [*zooms["shown"], *(zooms.get("wide") or [])] if zooms else []
     if zooms and face_bottom is not None:
-        face_bottom = min(1.0, max(face_bottom, *(item["chin"] for item in zooms["shown"])))
+        face_bottom = min(1.0, max(face_bottom, *(item["chin"] for item in framed)))
     elif stitched and face_bottom is not None:
         # Every second part is framed closer from the top, so the face
         # reaches lower there; captions stay below it in every part.
@@ -2978,6 +3095,10 @@ def _render_one(
             "-i",
             os.path.abspath(source),
         ]
+        for part in opening:
+            length = part["end"] - part["start"] + 0.5
+            args += ["-ss", f"{part['start']:.3f}", "-t", f"{length:.3f}"]
+            args += ["-i", os.path.abspath(source)]
         cue_meta = []
         use_libass = _ffmpeg_has_libass(ffmpeg)
         if use_libass:
@@ -3027,13 +3148,19 @@ def _render_one(
         if stitched:
             with_audio = _has_audio_stream(ffmpeg, source)
             filters, video_label, audio_label = stitch_filters(
-                parts, speaker_x, with_audio, origin=float(start), zooms=zooms
-            )
+                parts, speaker_x, with_audio, origin=float(start), zooms=zooms,
+                opening=len(opening), cuts=window.get("pauses_cut"),
+            )  # fmt: skip
             filters.append(f"[{video_label}]null{captions_filter}[base]")
             audio_map = f"[{audio_label}]" if audio_label else ""
         elif zooms:
             near = effects.stretches_in_part(zooms["shown"], 0.0, timeline_duration(parts))
-            filters = effects.zoom_filters("0:v", "framed", speaker_x, zooms["level"], near)
+            wide = effects.stretches_in_part(
+                zooms.get("wide") or [], 0.0, timeline_duration(parts)
+            )
+            filters = effects.zoom_filters(
+                "0:v", "framed", speaker_x, zooms["level"], near, 0, wide, zooms.get("fps") or 30.0
+            )
             filters.append(f"[framed]null{captions_filter}[base]")
         else:
             filters = [f"[0:v]{_vertical_crop(speaker_x)}{captions_filter}[base]"]
@@ -3043,7 +3170,7 @@ def _render_one(
             # Keep captions centered in an 80%-width safe area, with the text
             # ending at the same line as libass captions (CAPTION_BOTTOM_Y).
             filters.append(
-                f"[{previous}][{number + 1}:v]overlay=108:{caption_top}:"
+                f"[{previous}][{number + 1 + len(opening)}:v]overlay=108:{caption_top}:"
                 f"eof_action=pass:repeatlast=0[{next_label}]"
             )
             previous = next_label
@@ -3227,7 +3354,7 @@ def rerender_clip(
         "speaker_face_bottom": clip.get("speaker_face_bottom"),
         **{field: clip[field] for field in ZOOM_FIELDS if clip.get(field) is not None},
     }
-    if has_zooms(window):
+    if has_zooms(window) or has_slow_zooms(window):
         window.update(saved_speech(video_path, clip_timeline(window)))
     poster = (
         Path(clip["poster"])
@@ -3628,6 +3755,54 @@ def add_end_buffer(window, entries, pauses):
     return window
 
 
+def set_pace(window, entries, words, pauses):
+    """End a chosen clip on a finished sentence and add its end buffer; choose
+    its opening line and the pauses to shorten (2.11.0).
+
+    Each follows its own switch. The parts are changed by ``apply_pace``, after
+    the captions are made from the speech as it was said.
+    """
+    parts = clip_timeline(window)
+    if clean_endings_enabled():
+        speech_end = pacing.clean_speech_end(parts[-1]["start"], parts[-1]["end"], words, pauses)
+        window["end"] = speech_end
+        if window.get("segments"):
+            window["segments"] = [*window["segments"][:-1], {**window["segments"][-1], "end": speech_end}]
+    add_end_buffer(window, entries, pauses)
+    if clean_endings_enabled():
+        end = pacing.shorter_tail(window["speech_end"], window["end"], pauses)
+        window["end_buffer"] = round(end - window["speech_end"], 3)
+        window["end"] = end
+        if window.get("segments"):
+            window["segments"][-1]["end"] = end
+        window["duration"] = timeline_duration(clip_timeline(window))
+    parts = clip_timeline(window)
+    said, units = words_in_parts(words, parts), units_in_parts(entries, parts)
+    if strong_openings_enabled():
+        lines = pacing.opening_lines(parts, units, said, pauses, str(window.get("hook") or ""))
+        window["opening_line"] = lines[0] if lines else None
+    if shorter_pauses_enabled():
+        window["pauses_cut"] = pacing.long_pauses(parts, pauses, said, units)
+    return window
+
+
+def apply_pace(window, fps):
+    """Put the opening line in front and leave out the long pauses."""
+    line, cuts = window.get("opening_line"), window.get("pauses_cut") or []
+    if not line and not cuts:
+        return window
+    parts = pacing.without_pauses(clip_timeline(window), cuts)
+    if line:
+        front = [{"start": line["start"], "end": line["end"]}]
+        parts = pacing.without_pauses(front, cuts) + parts
+    parts = pacing.on_frames(parts, fps)
+    body = pacing.split_opening(parts)[1]
+    window["segments"] = parts
+    window["start"], window["end"] = body[0]["start"], body[-1]["end"]
+    window["duration"] = timeline_duration(parts)
+    return window
+
+
 def hold_last_caption(cues, clip_end):
     """Keep the last caption on screen until the clip ends (over the end buffer)."""
     if not cues:
@@ -3810,8 +3985,9 @@ def create_instagram_clips(
     folder.mkdir(parents=True, exist_ok=True)
     # New clips are numbered after every clip, file and cover already there.
     first_number = next_clip_number(folder, existing_clips, covers_dir)
+    spoken_words = _caption_words(caption_segments)
     for window in windows:
-        add_end_buffer(window, entries, audio_pauses)
+        set_pace(window, entries, spoken_words, audio_pauses)
     all_caption_entries = []
     window_caption_indices = []
     for window in windows:
@@ -3831,6 +4007,12 @@ def create_instagram_clips(
             ):
                 indexes.append(len(all_caption_entries))
                 all_caption_entries.append(cue)
+        line = window.get("opening_line")
+        if line:
+            # The opening line has its own captions, before the others.
+            cues = caption_cues_for_range(caption_segments, *line["said"], max_words=7)
+            indexes = [*range(len(all_caption_entries), len(all_caption_entries) + len(cues)), *indexes]
+            all_caption_entries += [{**cue, "opening": True} for cue in cues]
         window_caption_indices.append(indexes)
     # Captions keep Whisper's text; Arabic and religious wording is flagged.
     optimized_captions, review_indexes = _optimize_caption_entries(all_caption_entries)
@@ -3852,6 +4034,9 @@ def create_instagram_clips(
                 if cue.get("text") != before[position - 1]:
                     window["caption_review"] = sorted({*window["caption_review"], position})
         window["caption_entries"] = hold_last_caption(window["caption_entries"], window["end"])
+    fps = _source_picture(get_ffmpeg_exe(), video_path)[1]
+    for window in windows:
+        apply_pace(window, fps)
     if progress_cb:
         progress_cb("analysis", 100, f"Prepared captions for {len(windows)} clips")
 
@@ -3874,7 +4059,6 @@ def create_instagram_clips(
         if clip.get("caption_style_seed")
         and str(clip["caption_style_seed"]) != caption_styles.CLASSIC_SEED
     ]
-    spoken_words = _caption_words(caption_segments)
 
     used_nasheeds = [
         clip["sound"]["nasheed"]
@@ -3893,7 +4077,7 @@ def create_instagram_clips(
         srt_out = folder / f"Instagram Reel {number:02}.srt"
 
         render_started = time.monotonic()
-        window["zooms"] = {"on": key_line_zooms_enabled()}
+        window["zooms"] = {"on": key_line_zooms_enabled(), "slow": slow_zooms_enabled()}
         window["units"] = units_in_parts(entries, clip_timeline(window))
         window["words"] = words_in_parts(spoken_words, clip_timeline(window))
         try:
@@ -3971,6 +4155,7 @@ def create_instagram_clips(
                 "needs_review": bool(window.get("needs_review")),
                 "review_reasons": window.get("review_reasons", []),
                 "story": window.get("story", ""),
+                "opening_line": (window.get("opening_line") or {}).get("text", ""),
                 # A stitched clip's kept parts in source seconds, and what was
                 # cut out between them (2.9.0); absent for a continuous clip.
                 **(

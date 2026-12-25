@@ -205,6 +205,10 @@ class SettingsTests(unittest.TestCase):
                     {
                         "random_caption_styles": False,
                         "key_line_zooms": True,
+                        "shorter_pauses": True,
+                        "clean_endings": True,
+                        "strong_openings": True,
+                        "slow_zooms": True,
                         "auto_nasheed": True,
                         "nasheed_volume": 50,
                         "theme": "dark",

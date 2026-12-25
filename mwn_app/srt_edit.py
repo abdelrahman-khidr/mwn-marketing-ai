@@ -145,7 +145,7 @@ def plan_clip_edit(
     ``new_style`` asks for a new caption look, which needs a re-render (2.9.15).
     With nothing edited, ``new_style`` alone re-renders the clip in a new look
     (2.9.16); without it there is nothing to save.
-    Switching the zooms on key lines on or off (``zooms_changed``) needs a
+    Switching the zooms on key lines or slow zooms (``zooms_changed``) needs a
     re-render, and so does a trim of a clip that has them (``has_zooms``), so
     their rhythm fits the shorter clip (2.10.0).
     """
