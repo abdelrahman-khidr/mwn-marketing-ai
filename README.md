@@ -21,7 +21,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 - **Stitched clips:** ChatGPT may join the strongest parts of one story, always in the order they were spoken. These are always marked for review.
 - **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
 - **Caption styles:** clean, professional styles in 111 tested colour combinations, or one classic white style.
-- **Zooms on key lines:** cuts to a slightly closer picture and back every few seconds, always in a pause and never during Arabic. Switch it on the Create page, or per clip in the editor.
+- **Zooms on key lines:** cuts to a slightly closer picture and back every few seconds, always in a pause and never during Arabic. Every new clip gets it automatically.
 - **Pace:** new clips get shorter pauses and a clean ending, and open with their strongest line when it is clear by itself. This is automatic, and no clip is left out for lacking one of them.
 - **Find more clips** looks for moments that aren't clipped yet and adds them. It never deletes the clips you have.
 - **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct or search the captions, and set the volumes. The changes are made when you save.

@@ -41,7 +41,6 @@ from .semantic_boundaries import (
 )
 from .settings import (
     auto_nasheed_enabled,
-    key_line_zooms_enabled,
     random_caption_styles_enabled,
 )
 from .utilities import _caption_words, caption_cues_for_range, limit_cue_words
@@ -4083,7 +4082,7 @@ def create_instagram_clips(
         srt_out = folder / f"Instagram Reel {number:02}.srt"
 
         render_started = time.monotonic()
-        window["zooms"] = {"on": key_line_zooms_enabled()}
+        window["zooms"] = {"on": True}
         try:
             if progress_cb:
                 progress_cb(
@@ -4121,15 +4120,19 @@ def create_instagram_clips(
                     avoid_style_seeds=recent_style_seeds[-RUN_STYLE_SPREAD:],
                 )
 
-            try:
-                poster = render(window)
-            except Exception:
-                # Never lose a clip to its opening line or shortened pauses.
-                plain = without_pace(window)
-                if plain is None:
-                    raise
-                window = plain
-                poster = render(window)
+            # Never lose a clip to its opening line, shortened pauses or zooms:
+            # it is made again without the first two, then without the zooms.
+            while True:
+                try:
+                    poster = render(window)
+                    break
+                except Exception:
+                    simpler = without_pace(window)
+                    if simpler is None and has_zooms(window):
+                        simpler = {**window, "zooms": {"on": False}}
+                    if simpler is None:
+                        raise
+                    window = simpler
             if window.get("caption_style_seed"):
                 recent_style_seeds.append(window["caption_style_seed"])
         except Exception as exc:

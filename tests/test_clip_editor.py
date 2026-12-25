@@ -84,7 +84,6 @@ class PlanClipEditTests(unittest.TestCase):
                 "captions_changed": False,
                 "new_style": False,
                 "sound_changed": False,
-                "zooms_changed": False,
             },
         )
 
@@ -104,9 +103,6 @@ class PlanClipEditTests(unittest.TestCase):
 
     def test_zooms_are_made_again_from_the_source(self):
         plan = srt_edit.plan_clip_edit
-        for sound in (False, True):
-            changed = plan(SRT, SRT, 7.25, 0.0, 7.25, sound_changed=sound, zooms_changed=True)
-            self.assertEqual(changed["action"], "render")
         self.assertEqual(plan(SRT, SRT, 7.25, 1.0, 7.25, has_zooms=True)["action"], "render")
         # Having them is no edit, and the sound alone still leaves the picture.
         self.assertEqual(plan(SRT, SRT, 7.25, 0.0, 7.25, has_zooms=True)["action"], "none")
