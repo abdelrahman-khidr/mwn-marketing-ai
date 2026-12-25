@@ -129,11 +129,14 @@ def plan_clip_edit(
     sound_changed: bool = False,
     cut: bool = False,
     has_zooms: bool = False,
+    zooms_changed: bool = False,
+    zooms_chosen: bool = False,
 ) -> dict[str, Any]:
     """What saving the editor must do.
 
     Returns ``{"action": "none" | "sound" | "trim" | "render", "trimmed": bool,
-    "captions_changed": bool, "new_style": bool, "sound_changed": bool}``.
+    "captions_changed": bool, "new_style": bool, "sound_changed": bool,
+    "zooms_changed": bool}``.
     ``cut`` says that parts inside the clip were cut out; that is saved like a
     trim. Changing only the sound never renders the clip again, also when
     ``new_style`` is on: a volume change must not change the look (2.9.57).
@@ -144,13 +147,16 @@ def plan_clip_edit(
     With nothing edited, ``new_style`` alone re-renders the clip in a new look
     (2.9.16); without it there is nothing to save.
     A trim of a clip with the zooms on key lines (``has_zooms``) needs a
-    re-render too, so their rhythm fits the shorter clip (2.10.0).
+    re-render too, so their rhythm fits the shorter clip (2.10.0). So does
+    adding or removing them (``zooms_changed``). The zoom box is also ticked for
+    an older clip without zooms, so when only the sound was edited they are
+    added only if the user set the box (``zooms_chosen``).
     """
     trimmed = cut or trim_start > TRIM_TOLERANCE or trim_end < duration - TRIM_TOLERANCE
     captions_changed = edited_srt.strip() != original_srt.strip()
-    if sound_changed and not (captions_changed or trimmed):
+    if sound_changed and not (captions_changed or trimmed or (zooms_changed and zooms_chosen)):
         action = "sound"
-    elif captions_changed or new_style or (trimmed and has_zooms):
+    elif captions_changed or new_style or zooms_changed or (trimmed and has_zooms):
         action = "render"
     elif trimmed:
         action = "trim"
@@ -162,6 +168,7 @@ def plan_clip_edit(
         "captions_changed": captions_changed,
         "new_style": bool(new_style),
         "sound_changed": bool(sound_changed),
+        "zooms_changed": bool(zooms_changed),
     }
 
 

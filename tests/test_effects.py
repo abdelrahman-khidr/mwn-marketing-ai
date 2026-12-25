@@ -205,9 +205,9 @@ class CaptionsAreUntouchedTests(unittest.TestCase):
 
 
 class SavedClipTests(unittest.TestCase):
-    """A clip made before 2.10.0 gets zooms only when the user asks for them."""
+    """A clip made before 2.10.0 gets the zooms when it is made again."""
 
-    def rerender(self, folder, **fields):
+    def rerender(self, folder, broken=False, **fields):
         clip = {
             "path": str(Path(folder) / "c.mp4"), "srt": str(Path(folder) / "c.srt"),
             "start": 1, "end": 30, "caption_style_seed": "p2-abc", **fields,
@@ -215,6 +215,8 @@ class SavedClipTests(unittest.TestCase):
         seen = {}
 
         def render(_ffmpeg, _video, window, *_args, caption_style_seed=None, **_kwargs):
+            if broken and window["zooms"]["on"]:
+                raise ValueError("no zooms")
             seen.update(window=dict(window), seed=caption_style_seed)
             window["speaker_center_x"] = 0.5
 
@@ -227,13 +229,20 @@ class SavedClipTests(unittest.TestCase):
             clip_engine.rerender_clip("source.mp4", clip, "", new_style=False)
         return seen, clip
 
-    def test_saving_an_older_clip_again_adds_no_zooms(self):
+    def test_making_an_older_clip_again_adds_the_zooms(self):
+        # Unless the box in the Clip editor is unticked.
+        for fields, zooms in (({}, True), ({"zooms": {"on": False}}, False)):
+            with tempfile.TemporaryDirectory() as folder:
+                seen, clip = self.rerender(folder, **fields)
+            self.assertEqual(seen["seed"], "p2-abc")  # the caption look stays
+            self.assertIs(seen["window"]["zooms"]["on"], zooms)
+            self.assertIs(clip_engine.has_zooms(clip), zooms)
+
+    def test_an_edit_is_saved_without_zooms_that_fail(self):
         with tempfile.TemporaryDirectory() as folder:
-            seen, clip = self.rerender(folder)
-        self.assertEqual(seen["seed"], "p2-abc")
-        for field in clip_engine.ZOOM_FIELDS:
-            self.assertNotIn(field, seen["window"])
-            self.assertNotIn(field, clip)
+            seen, clip = self.rerender(folder, broken=True)
+        self.assertFalse(seen["window"]["zooms"]["on"])
+        self.assertFalse(clip_engine.has_zooms(clip))
 
     def test_saved_zooms_survive_saving_again(self):
         saved = {"on": True, "parts": [], "level": 1.15, "closer": []}

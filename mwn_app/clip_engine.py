@@ -42,6 +42,7 @@ from .semantic_boundaries import (
 from .settings import (
     auto_nasheed_enabled,
     random_caption_styles_enabled,
+    zoom_effect_enabled,
 )
 from .utilities import _caption_words, caption_cues_for_range, limit_cue_words
 
@@ -3284,8 +3285,9 @@ def rerender_clip(
     looks were recorded keep the classic look), and ``None`` follows the
     "Random caption styles" setting as before.
 
-    The zooms are the ones saved with the clip (``ZOOM_FIELDS``); a clip made
-    before 2.10.0 has none and gets none.
+    The clip gets the zooms on key lines unless ``clip["zooms"]["on"]`` is
+    ``False``, so also one made before them (2.11.3). Zooms saved with it
+    (``ZOOM_FIELDS``) are used again.
     """
     from imageio_ffmpeg import get_ffmpeg_exe
 
@@ -3319,8 +3321,8 @@ def rerender_clip(
         "speaker_face_bottom": clip.get("speaker_face_bottom"),
         **{field: clip[field] for field in ZOOM_FIELDS if clip.get(field) is not None},
     }
-    if has_zooms(window):
-        window.update(saved_speech(video_path, clip_timeline(window)))
+    window["zooms"] = {"on": True, **(window.get("zooms") or {})}
+    window.update(saved_speech(video_path, clip_timeline(window)))
     poster = (
         Path(clip["poster"])
         if clip.get("poster")
@@ -3337,8 +3339,9 @@ def rerender_clip(
     working_poster = poster.with_name(poster.stem + ".rerender-working.png")
     working_srt = srt_path.with_name(srt_path.stem + ".rerender-working.srt")
     working_captions = working_video.parent / (working_video.stem + "_captions")
-    try:
-        result = _render_one(
+
+    def render():
+        return _render_one(
             get_ffmpeg_exe(),
             video_path,
             window,
@@ -3361,6 +3364,16 @@ def rerender_clip(
             cues_on_clip_time=True,
             avoid_style_seeds=_style_history(clip),
         )
+
+    try:
+        try:
+            result = render()
+        except Exception:
+            if not has_zooms(window):
+                raise
+            # An edit is never lost to the zooms: it is saved without them.
+            window["zooms"] = {"on": False}
+            result = render()
         if working_video.exists():
             os.replace(working_video, clip_path)
             # The new file has only the speaker's sound; the caller mixes again.
@@ -4082,7 +4095,7 @@ def create_instagram_clips(
         srt_out = folder / f"Instagram Reel {number:02}.srt"
 
         render_started = time.monotonic()
-        window["zooms"] = {"on": True}
+        window["zooms"] = {"on": zoom_effect_enabled()}
         try:
             if progress_cb:
                 progress_cb(

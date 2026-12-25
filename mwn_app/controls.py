@@ -701,10 +701,11 @@ def build(theme_name, t, px):
         d.grab_set()
         (focus or d).focus_set()
 
-    def message(parent, title, text, kind="error", buttons=(("OK", None),)):
+    def message(parent, title, text, kind="error", buttons=(("OK", None),), checks=()):
         """Show ``text`` and wait. ``buttons`` are (label, answer) pairs, the first
         one for Enter; Esc and closing the window give the last one's answer. The
-        part before the first empty line is shown as the heading."""
+        part before the first empty line is shown as the heading. ``checks`` are
+        (label, variable, command) tick boxes under the text."""
         d = tk.Toplevel(parent)
         d.withdraw()
         d.title(title)
@@ -742,6 +743,10 @@ def build(theme_name, t, px):
                     words, text=part, bg=SURF, fg=fg if heading else FG, font=font,
                     justify="left", anchor="w", wraplength=px(420),
                 ).pack(fill="x", pady=(px(6), 0))  # fmt: skip
+        for number, (label, variable, command) in enumerate(checks):
+            check(words, label, variable, command).pack(
+                anchor="w", pady=(px(8 if number else 16), 0)
+            )
         line = tk.Frame(body, bg=SURF)
         line.pack(fill="x", pady=(px(22), 0))
         for number, (label, answer) in reversed(list(enumerate(buttons))):
@@ -761,9 +766,9 @@ def build(theme_name, t, px):
             pass
         return result.answer
 
-    def askyesno(title, text, icon="question", **_options):
+    def askyesno(title, text, icon="question", checks=(), **_options):
         kind = "warn" if icon == "warning" else "ask"
-        return message(current.app, title, text, kind, (("Yes", True), ("No", False)))
+        return message(current.app, title, text, kind, (("Yes", True), ("No", False)), checks)
 
     def showwarning(title, text, **_options):
         message(current.app, title, text, "warn")

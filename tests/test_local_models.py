@@ -204,6 +204,7 @@ class SettingsTests(unittest.TestCase):
                     json.loads(path.read_text(encoding="utf-8")),
                     {
                         "random_caption_styles": False,
+                        "zoom_effect": True,
                         "auto_nasheed": True,
                         "nasheed_volume": 50,
                         "theme": "dark",

@@ -84,6 +84,7 @@ class PlanClipEditTests(unittest.TestCase):
                 "captions_changed": False,
                 "new_style": False,
                 "sound_changed": False,
+                "zooms_changed": False,
             },
         )
 
@@ -108,6 +109,18 @@ class PlanClipEditTests(unittest.TestCase):
         self.assertEqual(plan(SRT, SRT, 7.25, 0.0, 7.25, has_zooms=True)["action"], "none")
         sound = plan(SRT, SRT, 7.25, 0.0, 7.25, sound_changed=True, has_zooms=True)
         self.assertEqual(sound["action"], "sound")
+
+    def test_the_zoom_box(self):
+        def action(**changes):
+            return srt_edit.plan_clip_edit(SRT, SRT, 7.25, 0.0, 7.25, **changes)["action"]
+
+        # Ticked for an older clip without zooms: they can be added right away.
+        self.assertEqual(action(zooms_changed=True), "render")
+        # A volume change alone does not add them, unless the user set the box.
+        self.assertEqual(action(sound_changed=True, zooms_changed=True), "sound")
+        self.assertEqual(
+            action(sound_changed=True, zooms_changed=True, zooms_chosen=True), "render"
+        )
 
     def test_edited_captions_render_with_any_trim(self):
         edited = SRT.replace("First", "1st")

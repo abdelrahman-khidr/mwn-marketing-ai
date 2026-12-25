@@ -25,7 +25,7 @@ class ClipLengthTests(unittest.TestCase):
         # limit from config.LONG_CLIP_SECONDS.
         source = (Path(clip_engine.__file__).parent / "ui.py").read_text(encoding="utf-8")
         self.assertNotIn("90 sec", source)
-        self.assertIn("Allow longer clips ({LONG_CLIP_SECONDS} sec)", source)
+        self.assertIn("Longer clips (up to {LONG_CLIP_SECONDS} sec)", source)
         self.assertIn("Longer clips (up to {LONG_CLIP_SECONDS} sec)", source)
 
 

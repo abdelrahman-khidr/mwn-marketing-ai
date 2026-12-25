@@ -35,6 +35,7 @@ from .settings import (
     current_theme,
     random_caption_styles_enabled,
     save_settings,
+    zoom_effect_enabled,
 )
 from .setup_page import SetupPage
 from .themes import LABELS as THEME_LABELS
@@ -605,7 +606,7 @@ def _run_window(restore=None):
                 side="left", padx=(0, px(20))
             )
             self.longer_check = option(
-                f"Allow longer clips ({LONG_CLIP_SECONDS} sec)",
+                "Longer clips",
                 self.allow_longer_clips,
                 f"Clips can run up to {LONG_CLIP_SECONDS} seconds instead of the usual 60, "
                 "so whole stories fit",
@@ -616,6 +617,19 @@ def _run_window(restore=None):
                 "A different readable color, font and look for each clip",
                 self._random_caption_styles_toggled,
             )
+            self.zoom_effect = tk.BooleanVar(value=zoom_effect_enabled())
+
+            def save_zoom_effect():
+                save_settings(zoom_effect=bool(self.zoom_effect.get()))
+
+            self.save_zoom_effect = save_zoom_effect
+            self.zoom_check = option(
+                "Zoom effect",
+                self.zoom_effect,
+                "Cuts to a slightly closer picture and back every few seconds, only in pauses "
+                "and never during Arabic",
+                save_zoom_effect,
+            )
             self.auto_nasheed = tk.BooleanVar(value=auto_nasheed_enabled())
 
             def save_auto_nasheed():
@@ -623,7 +637,7 @@ def _run_window(restore=None):
 
             self.save_auto_nasheed = save_auto_nasheed
             self.nasheed_check = option(
-                "Add a nasheed",
+                "Nasheed",
                 self.auto_nasheed,
                 "Puts a quiet nasheed that suits each new clip under the speaker. It is chosen on "
                 "this PC from your own library: Setup, then Nasheeds",
@@ -1090,6 +1104,7 @@ def _run_window(restore=None):
             for check in (
                 self.longer_check,
                 self.random_styles_check,
+                self.zoom_check,
                 self.nasheed_check,
             ):
                 check.configure(state=state, cursor="hand2" if state == "normal" else "arrow")
@@ -2773,16 +2788,16 @@ def _run_window(restore=None):
                 self._alert("This project could not be read. It may have been moved or deleted.")
                 return
             clips = [item for item in manifest.get("clips", []) if isinstance(item, dict)]
-            longer = bool(self.allow_longer_clips.get())
-
-            def on_off(value):
-                return "on" if value else "off"
-
+            # The same options as on the Create page; a change here changes them there.
             options = (
-                "Options (change them on the Create page):\n"
-                f"• Longer clips (up to {LONG_CLIP_SECONDS} sec): {on_off(longer)}\n"
-                f"• Random caption styles: {on_off(random_caption_styles_enabled())}\n"
-                f"• Add a nasheed from your library: {on_off(auto_nasheed_enabled())}"
+                (f"Longer clips (up to {LONG_CLIP_SECONDS} sec)", self.allow_longer_clips, None),
+                (
+                    "Random caption styles",
+                    self.random_caption_styles,
+                    self._random_caption_styles_toggled,
+                ),
+                ("Zoom effect", self.zoom_effect, self.save_zoom_effect),
+                ("Add a nasheed from your library", self.auto_nasheed, self.save_auto_nasheed),
             )
             if redo:
                 message = (
@@ -2801,11 +2816,12 @@ def _run_window(restore=None):
                     )
                 message += "The talk is not transcribed again.\n\n"
             if jobs.uses_chatgpt("clips"):
-                message += f"ChatGPT chooses the clips: {jobs.level_label('clips')}.\n\n"
+                message += f"ChatGPT chooses the clips: {jobs.level_label('clips')}."
             else:
-                message += "The clips are chosen on this PC, free.\n\n"
-            if not messagebox.askyesno(APP_NAME, message + options):
+                message += "The clips are chosen on this PC, free."
+            if not messagebox.askyesno(APP_NAME, message, checks=options):
                 return
+            longer = bool(self.allow_longer_clips.get())
             if jobs.uses_chatgpt("clips") and not self._spending_ok():
                 return
             self.cancelled = False
@@ -3583,6 +3599,8 @@ def _run_window(restore=None):
                 {
                     "type": "clip",
                     "zooms": bool((clip.get("zooms") or {}).get("on")),
+                    # Ticked, unless it was switched off for this very clip.
+                    "zoom_effect": bool((clip.get("zooms") or {}).get("on", True)),
                     "sound": clip.get("sound") or {},
                     "about": about_clip(clip),
                     "used": other_nasheeds(),
@@ -3625,6 +3643,7 @@ def _run_window(restore=None):
                         # Decided again here from the file on disk, not trusted
                         # from the window.
                         new_style = bool(request.get("new_style", True))
+                        zooms = bool(request.get("zooms", has_zooms(clip)))
                         # Without the talk's video a trim can only cut the
                         # finished clip.
                         from_source = Path(str(clip.get("source_video") or "")).is_file()
@@ -3638,6 +3657,8 @@ def _run_window(restore=None):
                             sound != old_sound,
                             len(ranges) > 1,
                             has_zooms(clip) and from_source,
+                            zooms != has_zooms(clip) and from_source,
+                            bool(request.get("zooms_chosen")),
                         )
 
                         def progress(fraction, label):
@@ -3672,6 +3693,7 @@ def _run_window(restore=None):
                             if plan["trimmed"]:
                                 edited = cut_caption_srt(edited, ranges)
                             updated["caption_review"] = []
+                            updated["zooms"] = {**(updated.get("zooms") or {}), "on": zooms}
                             rerender_clip(
                                 updated["source_video"],
                                 updated,
@@ -3726,6 +3748,7 @@ def _run_window(restore=None):
                                 "message": message + warning + " The clip stays open here.",
                                 "sound": updated.get("sound") or {},
                                 "zooms": has_zooms(updated),
+                                "zoom_effect": bool((updated.get("zooms") or {}).get("on", True)),
                                 "warning": bool(warning),
                             }
                         )
