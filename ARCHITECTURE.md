@@ -23,6 +23,7 @@ mwn_app/
                            captions (pysubs2 + libass), post copy, and FFmpeg work
   caption_styles.py        random caption styles, caption size, position and line breaks
   face_look.py             does the speaker look good in a picture: the choice of cover pictures (2.11.7)
+  clip_edges.py            start a clip on a strong line and finish it on the point (2.13.0)
   effects.py               the zooms on key lines: when, how close, and the face to keep in frame (2.10.0)
   pacing.py                shorter pauses, clean endings and the opening line, as parts of the clip's timeline (2.11.0); always on, never a reason to drop a clip
   cover_generator.py       OpenAI title request and local cover rendering

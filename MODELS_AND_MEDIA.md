@@ -143,6 +143,11 @@ If you choose a specific language instead of Auto-detect, that choice is respect
   - A 1080p source is enlarged 1.78 times for a 9:16 clip and 2.04 times when zoomed. `MAX_ENLARGEMENT` is 2.05, so 720p gets no zoom.
   - The zoom is applied inside each part of a stitched clip. Applied after the join, its framing changed one frame before the picture did.
   - `project.json` keeps `zooms` and `face_track` per clip, in seconds of the clip since 2.11.0 (`shown`) and of the talk before (`closer`). The same plan is used again until the clip is cut or gets a new caption style. Plans from before 2.12.0 have no `plan` number and keep their look.
+- **First and last line (2.13.0).** `set_edges` runs after the clips are chosen and before their captions are made. `clip_edges` decides from the thought units and the silences, without a model.
+  - At the end it leaves out a promise the clip does not keep ("I'm gonna explain to you what I mean"), a list that is only announced, and the khutbah's closing words. A sentence that breaks off is finished (up to 8 seconds more) or left out.
+  - In front it leaves out a warm-up ("I talked about four methods") or a heading the next line names ("Finally, marriage."), up to 12 seconds.
+  - It never leaves out a "but", a condition, a source or Arabic (closing words aside), never goes below 25 seconds, and only cuts in a real silence. When in doubt the clip stays as chosen.
+  - Measured on 150 saved clips: 9 got another ending and 3 another start. All 12 were read and were better.
 - **Pace (2.11.0).** `pacing.py` only changes the clip's parts (`segments`), so trims, cuts and re-renders work as for stitched clips.
   - `long_pauses` uses the silences from `detect_audio_pauses`. On 140 saved clips it removes about 5% of the time. The cuts are saved as `pauses_cut`; a join listed there does not force a change of framing.
   - Parts begin and end between two pictures (`on_frames`). Measured after 12 parts, the sound is 3 ms off.

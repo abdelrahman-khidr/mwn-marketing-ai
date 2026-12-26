@@ -3890,6 +3890,78 @@ def add_end_buffer(window, entries, pauses):
     return window
 
 
+def set_edges(window, entries, pauses, max_seconds, next_clip=None):
+    """Start a chosen clip on a strong line and finish it on the point (2.13.0).
+
+    ``clip_edges`` decides; the clip stays as it was chosen when nothing there
+    fits, or when anything goes wrong. ``next_clip`` is where the clip after
+    it begins, in source seconds.
+    """
+    from . import clip_edges
+
+    try:
+        parts = [dict(part) for part in window.get("segments") or []] or [
+            {"start": float(window["start"]), "end": float(window["end"])}
+        ]
+
+        def unit_at(field, moment):
+            number = min(range(len(entries)), key=lambda n: abs(float(entries[n][field]) - moment))
+            return number if abs(float(entries[number][field]) - moment) < 0.05 else None
+
+        first, first_end = unit_at("start", parts[0]["start"]), unit_at("end", parts[0]["end"])
+        last_start, last = unit_at("start", parts[-1]["start"]), unit_at("end", parts[-1]["end"])
+        if None in (first, first_end, last_start, last):
+            return window
+        others = timeline_duration(parts) - (parts[-1]["end"] - parts[-1]["start"])
+        new_last = clip_edges.finish_on_point(
+            entries,
+            last_start,
+            last,
+            pauses,
+            max_seconds - timeline_duration(parts),
+            float("inf") if next_clip is None else next_clip,
+            others,
+        )
+        if len(parts) == 1:
+            first_end = new_last
+        new_first = first
+        # The name put in the captions belongs to the "he" the clip opens with.
+        if not window.get("context_label"):
+            others = timeline_duration(parts) - (parts[0]["end"] - parts[0]["start"])
+            new_first = clip_edges.start_on_strong_line(entries, first, first_end, pauses, others)
+        if (new_first, new_last) == (first, last):
+            return window
+        parts[-1]["end"] = float(entries[new_last]["end"])
+        parts[0]["start"] = float(entries[new_first]["start"])
+        text = " ".join(
+            str(entry["text"])
+            for part in parts
+            for entry in entries
+            if part["start"] - 0.01 <= float(entry["start"]) and float(entry["end"]) <= part["end"] + 0.01
+        )
+        checked = {
+            **window.get("boundary_validation", {}),
+            "start_unit_id": entries[new_first].get("unit_id", new_first),
+            "end_unit_id": entries[new_last].get("unit_id", new_last),
+            "start_confidence": entries[new_first].get("start_confidence"),
+            "end_confidence": entries[new_last].get("end_confidence"),
+        }
+    except Exception as exc:
+        print(f"[clip_engine] The clip keeps its first and last line: {exc}")
+        return window
+    if window.get("segments"):
+        window["segments"][0]["start"] = parts[0]["start"]
+        window["segments"][-1]["end"] = parts[-1]["end"]
+    window.update(
+        start=parts[0]["start"],
+        end=parts[-1]["end"],
+        duration=timeline_duration(parts),
+        text=text,
+        boundary_validation=checked,
+    )
+    return window
+
+
 def set_pace(window, entries, words, pauses):
     """End a chosen clip on a finished sentence and add its end buffer; choose
     its opening line and the pauses to shorten (2.11.0).
@@ -4155,7 +4227,10 @@ def create_instagram_clips(
     # New clips are numbered after every clip, file and cover already there.
     first_number = next_clip_number(folder, existing_clips, covers_dir)
     spoken_words = _caption_words(caption_segments)
+    starts = sorted(float(window["start"]) for window in windows)
     for window in windows:
+        following = next((s for s in starts if s >= float(window["end"]) - 0.3), None)
+        set_edges(window, entries, audio_pauses, clip_length_limit(allow_longer), following)
         set_pace(window, entries, spoken_words, audio_pauses)
     all_caption_entries = []
     window_caption_indices = []
