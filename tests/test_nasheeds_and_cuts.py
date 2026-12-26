@@ -199,8 +199,30 @@ class VolumeTests(unittest.TestCase):
         self.assertEqual(sound["nasheed"], "x.mp3")
         self.assertEqual(sound["volume"], audio_mix.RECOMMENDED)
         self.assertEqual(audio_mix.normalized(None), audio_mix.DEFAULT_SOUND)
+        self.assertEqual(audio_mix.normalized({"nasheed": "x.mp3", "start": 41.6})["start"], 42)
+        self.assertEqual(audio_mix.normalized({"nasheed": "x.mp3", "start": -3})["start"], 0)
+        self.assertEqual(audio_mix.normalized({"start": 30})["start"], 0)  # no nasheed
         # Clips saved before 2.9.65 may still carry the removed Arabic setting.
         self.assertNotIn("pause_arabic", audio_mix.normalized({"pause_arabic": False}))
+
+    def test_the_nasheed_starts_where_it_was_asked_to(self):
+        rate = audio_mix.STEM_RATE
+        # Ten seconds whose value says which moment is heard, after 1 s of silence.
+        moment = np.linspace(0.1, 1.0, 10 * rate, dtype=np.float32)
+        sound = np.repeat(np.concatenate([np.zeros(rate, np.float32), moment])[:, None], 2, 1)
+        heard = audio_mix._looped(sound, 3 * rate, 5 * rate)
+        np.testing.assert_allclose(heard[:, 0], moment[4 * rate : 7 * rate])
+        # Near the end it goes on from the top, without a gap.
+        long = audio_mix._looped(sound, 12 * rate, 8 * rate)
+        self.assertEqual(len(long), 12 * rate)
+        np.testing.assert_allclose(long[: 2 * rate, 0], moment[7 * rate : 9 * rate])
+        self.assertGreater(float(long[:, 0].min()), 0.05)
+        # Past the end still leaves two seconds.
+        self.assertAlmostEqual(float(audio_mix._looped(sound, rate, 99 * rate)[0, 0]), 0.82, 2)
+        # From the top nothing is different.
+        np.testing.assert_array_equal(
+            audio_mix._looped(sound, 12 * rate), audio_mix._looped(sound, 12 * rate, rate // 2)
+        )
 
     def test_louder_in_pauses_and_eased_at_both_ends(self):
         speech = np.random.default_rng(1).normal(0, 0.1, 16_000 * 12)

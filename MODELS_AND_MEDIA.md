@@ -176,7 +176,7 @@ No AI and no network. `nasheeds.py` and `audio_mix.py` use FFmpeg and numpy.
 - **Tone of a nasheed.** Note starts per second and brightness say lively or quiet; major or minor says bright or grave. That gives Cheerful, Motivating, Calm or Reflective. A clear word in the title ("Happy", "Victory") decides (2.9.63); the sound only settles the rest. The user's own choice, made under Setup, Nasheeds, is kept.
 - **Tone of a clip.** Word lists for each tone are counted in the captions, and three times in the clip's summary. Words that nearly every lecture has ("community", "work") count half. No known word means Calm. A random nasheed of that tone is picked, first one that no other clip in the project uses; if there is none, the nearest tone.
 - **These are rules of thumb.** The middle point for lively or quiet comes from 18 real nasheeds (2.9.63); nobody has labelled them by ear, and pace alone separates the tones poorly. The clip words were tuned on the saved clips' captions.
-- **Volume.** Both are measured in LUFS. At the recommended 50% the nasheed is 18 dB below the speaker, at 100% 6 dB below. It rises 4 dB in pauses, loops with a crossfade, and fades in and out. A small dip around 2.6 kHz leaves room for the voice, and a limiter prevents clipping.
+- **Volume.** Both are measured in LUFS. At the recommended 50% the nasheed is 18 dB below the speaker, at 100% 6 dB below. It rises 4 dB in pauses, loops with a crossfade (a chosen start applies to the first round only), and fades in and out. A small dip around 2.6 kHz leaves room for the voice, and a limiter prevents clipping.
 - **Arabic.** The nasheed plays under Arabic too, including Qur'an, hadith and du'a (the option to silence it was removed in 2.9.65).
 
 ## Memory guidance (8 GB RAM systems)

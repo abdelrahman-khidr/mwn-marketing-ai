@@ -38,6 +38,7 @@ DEFAULT_SOUND: dict[str, Any] = {
     "speaker": 100,
     "nasheed": "",
     "volume": RECOMMENDED,
+    "start": 0,  # the second of the nasheed the clip begins with (2.11.4)
 }
 
 
@@ -55,9 +56,11 @@ def normalized(sound: Any) -> dict[str, Any]:
         "speaker": number("speaker", 200),
         "nasheed": Path(str(sound.get("nasheed") or "")).name,
         "volume": number("volume", 100),
+        "start": number("start", 24 * 3600),
     }
     if not result["nasheed"]:
-        result["volume"] = RECOMMENDED  # means nothing without a nasheed
+        # These mean nothing without a nasheed.
+        result["volume"], result["start"] = RECOMMENDED, 0
     return result
 
 
@@ -158,37 +161,47 @@ def volume_curve(speech, rate: int, length: float = 0):
     return times, curve
 
 
-def _looped(sound, length: int):
-    """Repeat a nasheed until it fills the clip, each repeat faded into the last."""
+def _looped(sound, length: int, start: int = 0):
+    """Repeat a nasheed until it fills the clip, each repeat faded into the last.
+
+    It begins at ``start``, counted in the file; repeats begin at the top.
+    """
     import numpy as np
 
     level = np.abs(sound).max(axis=1)
     heard = np.flatnonzero(level > max(level.max() * 0.02, 1e-5))
     if heard.size:
         sound = sound[heard[0] : heard[-1] + 1]
-    if len(sound) >= length:
-        return sound[:length]
-    fade = min(int(1.5 * STEM_RATE), len(sound) // 4)
+        start -= int(heard[0])
+    # At least the last two seconds are left to play.
+    start = max(0, min(start, len(sound) - 2 * STEM_RATE))
+    if len(sound) - start >= length:
+        return sound[start : start + length]
+    fade = min(int(1.5 * STEM_RATE), (len(sound) - start) // 4)
     result = np.zeros((length, sound.shape[1]), dtype=np.float32)
     shape = np.ones(len(sound), dtype=np.float32)
     if fade:
         shape[:fade] = np.sqrt(np.linspace(0, 1, fade))
         shape[-fade:] = np.sqrt(np.linspace(1, 0, fade))
-    place = 0
+    place, skip = 0, start
     while place < length:
-        size = min(len(sound), length - place)
-        piece = sound[:size] * shape[:size, None]
-        if place == 0 and fade:
-            piece[:fade] = sound[:fade][: len(piece[:fade])]
+        size = min(len(sound) - skip, length - place)
+        piece = sound[skip : skip + size] * shape[skip : skip + size, None]
+        if place == 0 and skip < fade:
+            piece[: fade - skip] = sound[skip:fade][: len(piece[: fade - skip])]
         result[place : place + size] += piece
-        place += max(1, len(sound) - fade)
+        place += max(1, len(sound) - skip - fade)
+        skip = 0
     return result
 
 
-def build_stem(speech_media, nasheed: dict[str, Any], target, ranges=None) -> Path:
+def build_stem(
+    speech_media, nasheed: dict[str, Any], target, ranges=None, start: float = 0
+) -> Path:
     """Write the nasheed for this clip as a WAV at the slider's highest level.
 
     ``ranges`` are the parts of ``speech_media`` that stay after cutting.
+    ``start`` is the second of the nasheed to begin with.
     """
     import numpy as np
 
@@ -201,7 +214,7 @@ def build_stem(speech_media, nasheed: dict[str, Any], target, ranges=None) -> Pa
     if seconds < 0.5:
         raise RuntimeError("The clip has no sound to put a nasheed under.")
     count = int(seconds * STEM_RATE)
-    sound = _looped(nasheeds.decode(nasheed["path"], STEM_RATE, 2, SOFTER), count)
+    sound = _looped(nasheeds.decode(nasheed["path"], STEM_RATE, 2, SOFTER), count, int(start * STEM_RATE))
     times, curve = volume_curve(speech, SPEECH_RATE, seconds)
     gain = 10 ** ((nasheeds.loudness(speech_media) - float(nasheed["lufs"]) + LOUDEST_DB) / 20)
     volume = np.interp(np.arange(count) / STEM_RATE, times, curve).astype(np.float32) * gain
@@ -259,7 +272,9 @@ def apply_sound(clip: dict[str, Any], progress=None) -> dict[str, Any]:
             if track:
                 if progress:
                     progress(0.1)
-                stem = build_stem(kept, track, Path(folder) / "nasheed.wav")
+                stem = build_stem(
+                    kept, track, Path(folder) / "nasheed.wav", start=sound["start"]
+                )
                 inputs += ["-i", str(stem)]
                 filters += (
                     f"[2:a]volume={nasheed_gain(sound['volume']):.4f}[nasheed];"

@@ -157,7 +157,7 @@ class ClipEditor(QMainWindow):
         # Set by the app's first message. An app that was open during an update
         # never sends it and would misread this window's saves.
         self.connected = False
-        self.nasheed_id = ""
+        self.nasheed_id, self.nasheed_start = "", 0
         self.library = []
         self.about, self.used = "", []
         self.match_note = ""
@@ -182,6 +182,10 @@ class ClipEditor(QMainWindow):
         self.nasheed_audio = QAudioOutput(self)
         self.player = QMediaPlayer(self)
         self.nasheed_player = QMediaPlayer(self)
+        # Plays the nasheed alone, to find the place it should start from.
+        self.listen_audio = QAudioOutput(self)
+        self.listen_player = QMediaPlayer(self)
+        self._listen_waiting = False
         self.stem_timer = QTimer(self, singleShot=True, interval=500)
         self.stem_timer.timeout.connect(self._prepare_nasheed)
 
@@ -213,6 +217,9 @@ class ClipEditor(QMainWindow):
         self.player.setAudioOutput(self.audio)
         self.player.setVideoOutput(self.video)
         self.nasheed_player.setAudioOutput(self.nasheed_audio)
+        self.listen_player.setAudioOutput(self.listen_audio)
+        self.listen_player.playbackStateChanged.connect(self._listen_changed)
+        self.listen_player.mediaStatusChanged.connect(self._listen_loaded)
         self.player.positionChanged.connect(self._position_changed)
         self.player.durationChanged.connect(self._duration_changed)
         self.player.playbackStateChanged.connect(self._playback_changed)
@@ -501,6 +508,25 @@ class ClipEditor(QMainWindow):
         now.addWidget(self.now_title, 1)
         now.addWidget(self.now_tone)
         inside.addLayout(now)
+        self.start_row = QWidget(self)
+        row = QHBoxLayout(self.start_row)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
+        row.addWidget(self._label("Start from"))
+        self.start_from = QSlider(Qt.Orientation.Horizontal, self)
+        self.start_from.setPageStep(10)
+        self.start_from.setToolTip("The part of the nasheed that the clip begins with")
+        self.start_from.setAccessibleName("Start the nasheed from")
+        self.start_from.valueChanged.connect(self._start_moved)
+        row.addWidget(self.start_from, 1)
+        self.start_value = self._label("0:00")
+        self.start_value.setMinimumWidth(44)
+        self.start_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.start_value)
+        self.listen_button = self._button("Listen", shape="play", run=self._listen)
+        self.listen_button.setToolTip("Play only the nasheed, from this place")
+        row.addWidget(self.listen_button)
+        inside.addWidget(self.start_row)
         self.now_note = self._label("", "muted")
         self.now_note.setWordWrap(True)
         inside.addWidget(self.now_note)
@@ -734,7 +760,7 @@ class ClipEditor(QMainWindow):
 
     def _release_media(self):
         """Let go of the clip file so the app can replace it."""
-        for player in (self.player, self.nasheed_player):
+        for player in (self.player, self.nasheed_player, self.listen_player):
             player.stop()
             player.setSource(QUrl())
 
@@ -807,6 +833,8 @@ class ClipEditor(QMainWindow):
 
     def _playback_changed(self, state):
         playing = state == QMediaPlayer.PlaybackState.PlayingState
+        if playing:
+            self.listen_player.stop()
         self.play_button.setIcon(icon("pause" if playing else "play", self.theme["on_accent"]))
         self.play_button.setToolTip("Pause (Space)" if playing else "Play (Space)")
         self.play_button.setAccessibleName("Pause" if playing else "Play")
@@ -819,6 +847,7 @@ class ClipEditor(QMainWindow):
     def _mute_changed(self, muted):
         self.audio.setMuted(muted)
         self.nasheed_audio.setMuted(muted)
+        self.listen_audio.setMuted(muted)
         self.mute.setIcon(icon("muted" if muted else "sound", self.theme["fg"]))
         self.mute.setAccessibleName("Unmute" if muted else "Mute")
 
@@ -908,13 +937,16 @@ class ClipEditor(QMainWindow):
                 "speaker": self.speaker_volume.value(),
                 "nasheed": self.nasheed_id if self.nasheed_on.isChecked() else "",
                 "volume": self.nasheed_volume.value(),
+                "start": self.nasheed_start,
             }
         )
 
     def _show_sound(self, sound):
         """Show a clip's saved sound; this is also what "changed" is measured from."""
         self.saved_sound = audio_mix.normalized(sound)
-        self.nasheed_id = self.saved_sound["nasheed"] or self.nasheed_id
+        if self.saved_sound["nasheed"]:
+            self.nasheed_id = self.saved_sound["nasheed"]
+            self.nasheed_start = self.saved_sound["start"]
         self.match_note = ""
         for widget, value in (
             (self.speaker_volume, self.saved_sound["speaker"]),
@@ -963,6 +995,55 @@ class ClipEditor(QMainWindow):
         self.speaker_volume.setValue(100)
         self.nasheed_volume.setValue(audio_mix.RECOMMENDED)
 
+    def _start_moved(self, seconds):
+        self.nasheed_start = seconds
+        if self.listen_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.listen_player.setPosition(seconds * 1000)
+        self._sound_changed(rebuild=True)
+
+    def _listen(self):
+        """Play the nasheed by itself from the chosen place, or stop it."""
+        player, track = self.listen_player, self._track()
+        if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            player.stop()
+        elif track is not None:
+            self.player.pause()
+            # It can only jump to a place once the file is loaded. Stopping gives
+            # the same "loaded" message, which must not start it again.
+            player.setSource(QUrl())
+            self._listen_waiting = True
+            player.setSource(QUrl.fromLocalFile(str(track["path"])))
+
+    def _listen_loaded(self, status):
+        if status == QMediaPlayer.MediaStatus.LoadedMedia and self._listen_waiting:
+            self._listen_waiting = False
+            self.listen_player.setPosition(self.nasheed_start * 1000)
+            self.listen_player.play()
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._set_status("This nasheed could not be played.", warn=True)
+
+    def _listen_changed(self, state):
+        playing = state == QMediaPlayer.PlaybackState.PlayingState
+        self.listen_button.setText("Stop" if playing else "Listen")
+        self.listen_button.setAccessibleName("Stop" if playing else "Listen")
+        self.listen_button.setIcon(
+            icon("pause" if playing else "play", self.theme["fg"], self.theme["disabled_fg"])
+        )
+
+    def _show_start(self, track):
+        """The slider for the nasheed that is under the clip, as long as that nasheed is."""
+        self.start_row.setVisible(track is not None)
+        if track is None:
+            self.listen_player.stop()
+            return
+        self.start_from.blockSignals(True)
+        self.start_from.setRange(0, max(0, int(track["seconds"]) - 5))
+        self.start_from.setValue(self.nasheed_start)
+        self.start_from.blockSignals(False)
+        self.start_value.setText(f"{self.nasheed_start // 60}:{self.nasheed_start % 60:02}")
+        self.start_from.setEnabled(not self.busy)
+        self.listen_button.setEnabled(not self.busy)
+
     def _track(self):
         return next((item for item in self.library if item["id"] == self.nasheed_id), None)
 
@@ -999,6 +1080,9 @@ class ClipEditor(QMainWindow):
         self._use(chosen["id"], note)
 
     def _use(self, nasheed_id, note=""):
+        self.listen_player.stop()
+        if nasheed_id != self.nasheed_id:
+            self.nasheed_start = 0
         self.nasheed_id, self.match_note = nasheed_id, note
         self.nasheed_on.blockSignals(True)
         self.nasheed_on.setChecked(True)
@@ -1021,7 +1105,7 @@ class ClipEditor(QMainWindow):
         self._work(
             "stem",
             lambda token: audio_mix.build_stem(
-                media, track, folder / f"nasheed-{token}.wav", ranges
+                media, track, folder / f"nasheed-{token}.wav", ranges, sound["start"]
             ),
         )
 
@@ -1073,6 +1157,7 @@ class ClipEditor(QMainWindow):
         shown = on and track is not None
         self.now_title.setVisible(on)
         self.now_tone.setVisible(shown)
+        self._show_start(track if shown else None)
         if shown:
             self.now_title.setText(track["title"])
             self.now_tone.setText(nasheeds.TONES[track["tone"]])
@@ -1116,8 +1201,9 @@ class ClipEditor(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self.nasheed_player.stop()
-        self.nasheed_player.setSource(QUrl())
+        for player in (self.nasheed_player, self.listen_player):
+            player.stop()
+            player.setSource(QUrl())
         nasheeds.remove(chosen["id"])
         self._refresh_library()
 
