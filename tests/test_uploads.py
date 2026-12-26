@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mwn_app import uploads
+from mwn_app import uploads, uploads_page
 from mwn_app.utilities import update_saved_clip
 
 
@@ -80,6 +80,16 @@ class UploadsTests(unittest.TestCase):
         self.assertEqual(press("02", "queued", True), "queued")
         self.assertEqual(press("02", "queued", False), "none")
         self.assertIsNone(uploads.find(self.read(), self.root / "b", "Instagram Reel 02.mp4"))
+
+    def test_a_project_name_takes_three_lines_at_most(self):
+        name = "Jummah Prayer: From Populations to Communities: Political Centralization"
+        self.assertEqual(
+            uploads_page.lines(name, len, 28).split("\n"),
+            ["Jummah Prayer: From", "Populations to Communities:", "Political Centralization"],
+        )
+        cut = uploads_page.lines(name + " and more of it", len, 28).split("\n")
+        self.assertEqual((len(cut), cut[-1][-1]), (3, "…"))
+        self.assertLessEqual(max(map(len, uploads_page.lines("x" * 90, len, 28).split("\n"))), 28)
 
     def test_saving_an_edited_clip_keeps_the_marks(self):
         found = self.read()

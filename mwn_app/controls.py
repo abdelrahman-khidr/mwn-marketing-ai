@@ -185,8 +185,8 @@ def build(theme_name, t, px):
                 self.create_image(0, 0, image=self.shape, anchor="nw")
 
     def words(label):
-        """The text of a button, and whether an arrow ends it ("▾", a menu, or "▴")."""
-        return label.rstrip(" ▾▴"), label.endswith(("▾", "▴"))
+        """The text of a button, and whether an arrow ends it: "▾" for a menu, or "▴◂▸"."""
+        return label.rstrip(" ▾▴◂▸"), label.endswith(("▾", "▴", "◂", "▸"))
 
     def label_width(font, label):
         text, opens = words(label)
@@ -198,7 +198,7 @@ def build(theme_name, t, px):
         middle = button.h / 2
         button.create_text(x, middle, text=text, anchor="w", fill=color, font=button.f)
         if opens:
-            button.arrow = shapes.chevron(px(14), color, px(2) * 0.8, button.label.endswith("▴"))
+            button.arrow = shapes.chevron(px(14), color, px(2) * 0.8, button.label[-1])
             left = x + button.f.measure(text) + (px(6) if text else px(3))
             button.create_image(left, middle, image=button.arrow, anchor="w")
 

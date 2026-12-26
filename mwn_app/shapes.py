@@ -66,7 +66,12 @@ def stroke_image(size, points, color, width):
 
 TICK = ((0.27, 0.52), (0.43, 0.68), (0.74, 0.34))
 CHEVRON = ((0.25, 0.4), (0.5, 0.64), (0.75, 0.4))
-CHEVRON_UP = tuple((x, 1 - y) for x, y in CHEVRON)
+CHEVRONS = {
+    "▾": CHEVRON,
+    "▴": tuple((x, 1 - y) for x, y in CHEVRON),
+    "▸": tuple((y, x) for x, y in CHEVRON),
+    "◂": tuple((1 - y, x) for x, y in CHEVRON),
+}
 
 
 def sky_image(name, size, color):
@@ -139,10 +144,10 @@ class Shapes:
             ("tick", size, color, width), lambda: stroke_image(size, TICK, color, width)
         )
 
-    def chevron(self, size, color, width, up=False):
+    def chevron(self, size, color, width, sign="▾"):
         return self._get(
-            ("chevron", size, color, width, up),
-            lambda: stroke_image(size, CHEVRON_UP if up else CHEVRON, color, width),
+            ("chevron", size, color, width, sign),
+            lambda: stroke_image(size, CHEVRONS[sign], color, width),
         )
 
     def icon(self, path, size, color):

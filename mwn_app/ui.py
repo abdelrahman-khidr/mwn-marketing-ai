@@ -972,6 +972,8 @@ def _run_window(restore=None):
 
             kit = SimpleNamespace(
                 tk=tk,
+                tkfont=tkfont,
+                T=T,
                 ttk=ttk,
                 messagebox=messagebox,
                 ui=ui,
@@ -1031,7 +1033,7 @@ def _run_window(restore=None):
                     count=count,
                     play=self._open_path,
                     open_project=self._open_project,
-                    pictures=self._load_project_pictures,
+                    pictures=self._load_upload_covers,
                     blank=self._blank_picture,
                     say=self.status.set,
                 ),
@@ -1081,10 +1083,11 @@ def _run_window(restore=None):
                 if toggles and toggles["queued"].winfo_exists():
                     self._set_upload_toggles(toggles, clip)
 
-        def _blank_picture(self):
-            """What stands in for a clip's small picture until it is read."""
+        def _blank_picture(self, size=None):
+            """What stands in for a clip's cover until it is read."""
             return ui.shapes.blank(
-                (px(44), px(60)), px(8), SURF2, controls.ICONS / "transcript.png", px(20), DIM
+                size or (px(44), px(60)), px(10 if size else 8), SURF2,
+                controls.ICONS / "transcript.png", px(28 if size else 20), DIM,
             )
 
         def _spending_ok(self):
@@ -3441,42 +3444,63 @@ def _run_window(restore=None):
                 self.notebook.select(self.projects_page)
 
         def _load_project_pictures(self, wanted):
-            """Fill the Projects page's small pictures (each project's first clip)
-            without holding up the window; the ones already made are kept."""
-            made = self.project_pictures
-            size, waiting = (px(44), px(60)), []
+            """Fill the Projects page's small pictures (each project's first clip)."""
+            pairs = []
             for label, project in wanted:
                 clips = project.get("clips") or [{}]
                 # Projects made before the app moved name its old folder.
                 saved = str(clips[0].get("poster") or "")
                 old = clips[0].get("project_dir") or project.get("project_dir") or project["_dir"]
-                path = Path(_rebase_project_path(saved, old, project["_dir"]) or "")
-                if not path.suffix:
-                    continue
-                if path in made:
-                    label.configure(image=made[path])
-                else:
-                    waiting.append((label, path))
+                pairs.append((label, _rebase_project_path(saved, old, project["_dir"])))
+            self._load_pictures(pairs, (px(44), px(60)), px(8))
 
-            def show(label, path, picture):
-                made[path] = ui.shapes.rounded(picture, px(8))
+        def _load_upload_covers(self, wanted, size):
+            """Each clip's cover, or its first picture while it has no cover."""
+            pairs = []
+            for label, clip in wanted:
+                folder = self._cover_directory(clip)
+                try:  # as in the Studio: only covers the app has finished
+                    made = json.loads((folder / "cover.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    made = {}
+                cover = folder / "instagram-cover.png"
+                ready = made.get("provider") and cover.is_file()
+                pairs.append((label, cover if ready else clip.get("poster")))
+            self._load_pictures(pairs, size, px(10))
+
+        def _load_pictures(self, pairs, size, radius):
+            """Fill labels with picture files without holding up the window. The
+            ones already made are kept until their file changes."""
+            made, waiting = self.project_pictures, []
+            for label, path in pairs:
+                try:
+                    key = (str(path), Path(path or "").stat().st_mtime_ns, size)
+                except OSError:
+                    continue
+                if not Path(path or "").suffix:
+                    continue
+                if key in made:
+                    label.configure(image=made[key])
+                else:
+                    waiting.append((label, key))
+
+            def show(label, key, picture):
+                made[key] = ui.shapes.rounded(picture, radius)
                 if label.winfo_exists():
-                    label.configure(image=made[path])
+                    label.configure(image=made[key])
 
             def work():
                 from PIL import Image, ImageOps
 
-                for label, path in waiting:
+                for label, key in waiting:
                     try:
-                        with Image.open(path) as opened:
+                        with Image.open(key[0]) as opened:
                             picture = ImageOps.fit(
                                 opened.convert("RGB"), size, Image.Resampling.LANCZOS
                             )
                     except (OSError, ValueError):
                         continue  # the plain box stays
-                    self.q.put(
-                        ("ui_call", lambda a=label, b=path, c=picture: show(a, b, c))
-                    )
+                    self.q.put(("ui_call", lambda a=label, b=key, c=picture: show(a, b, c)))
 
             if waiting:
                 threading.Thread(target=work, daemon=True).start()
