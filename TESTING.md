@@ -46,6 +46,8 @@ The suite (496 tests) takes about a minute and covers:
   - no ALL CAPS on new clips;
   - Arabic lines at the same size;
   - long cues never shrunk by the fallback renderer;
+- repeated lines, first and last line scores and coloured words (2.15.0, `tests/test_clip_steps.py`);
+- the upload queue: order, marks, moved projects, and an edit that must not undo a mark (2.15.0, `tests/test_uploads.py`);
 - the first and last line of a new clip (2.13.0, `tests/test_clip_edges.py`): promises, broken-off sentences and warm-ups left out; "but", conditions, Arabic and short clips left alone;
 - trims that keep whole words, and captions without the words that were cut (2.12.1, `tests/test_nasheeds_and_cuts.py`);
 - the pace of new clips (2.11.0, `tests/test_pacing.py`): which pauses are shortened and which stay, the ending, which lines may open a clip, captions of a clip whose opening line is heard twice, trims of it, and a clip that is still made when one of these steps fails;
@@ -101,6 +103,7 @@ It also covers portable paths, project path rebasing, atomic manifest writes and
 17. **Setup:** press **Test** on each connected service (free). Try **Add key** with a wrong key and confirm nothing is saved. Press **Check again**, and **Check for update** next to YouTube downloader: it says "You have the newest version" and the button goes away (offline it says it could not check). Under **What runs what**, change a job, restart the app and confirm the choice is kept. Set a **Spending** amount below this month's total, press **Prepare post**, leave the cover text empty, and confirm that No sends nothing.
 18. **Look:** switch with the moon and sun, and move the mouse over projects, buttons and fields in both themes: no pale corners. On a project with short, long and Arabic posts, review reasons and nasheeds, confirm every card has the same height with its buttons in the same place, also in a narrow and a maximized window, and that the cards don't move when **Prepare post** starts or ends.
 19. **Publish:** with Instagram connected, publish a clip you really want to post and confirm the link is saved. Published Reels are public immediately.
+20. **Uploads:** press **Choose clips**, search, and add three clips to the queue. In **Up next**, move one with the arrows, mark one as uploaded and take it back from **Uploaded** under **More**. Edit a queued clip and confirm that it is still in the queue. Restart the app: the order is kept. In the Studio, press **In queue** and **Uploaded** on a clip: only one is on at a time, and the Uploads tab shows the same.
 
 `tests/tools/analysis_runs.py OUT_DIR [--runs N] [--lengths 60,90] [--talk NAME]` runs the real clip analysis on saved talks and records clips, `considered`, gate rejections and OpenAI tokens per run, without writing to `projects/`. It costs tokens: agree the run size with the user first. On 2026-11-25 the full 7-talk × 3 × 2 batch used up the API limit after 29 runs.
 

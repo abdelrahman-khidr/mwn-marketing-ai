@@ -37,6 +37,7 @@ Covers and post text are made only when you ask for them, so you don't pay for c
 - **Copy post text** copies the clip's caption and hashtags.
 - **More** has everything else for a clip: edit or write only the post text, make only the cover, open its transcript, show it in its folder, or delete it.
 - **Publish** posts the clip to Instagram as a Reel. It needs a one-time setup: see [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md).
+- **Uploads** tab: line up the clips to upload next, in your order, and mark the ones you already posted. A clip published from the app is marked by itself. Each clip in the Studio has the same marks as toggles, **In queue** and **Uploaded**.
 
 ## Install and run
 

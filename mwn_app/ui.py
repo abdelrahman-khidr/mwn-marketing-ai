@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import controls, jobs, spending
+from . import controls, jobs, spending, uploads
 from .audio_mix import recognised_title
 from .chatgpt import ChatGPTError
 from .config import (
@@ -38,6 +38,7 @@ from .settings import (
     zoom_effect_enabled,
 )
 from .setup_page import SetupPage
+from .uploads_page import UploadsPage
 from .themes import LABELS as THEME_LABELS
 from .themes import palette
 from .transcription import (
@@ -422,10 +423,12 @@ def _run_window(restore=None):
             self.home_page = tk.Frame(self.notebook, bg=BG)
             self.clips_page = tk.Frame(self.notebook, bg=BG)
             self.projects_page = tk.Frame(self.notebook, bg=BG)
+            self.uploads_page = tk.Frame(self.notebook, bg=BG)
             self.setup_page = tk.Frame(self.notebook, bg=BG)
             self.notebook.add(self.home_page, text="  Create  ")
             self.notebook.add(self.clips_page, text=f"  {STUDIO_NAME}  ")
             self.notebook.add(self.projects_page, text="  Projects  ")
+            self.notebook.add(self.uploads_page, text="  Uploads  ")
             self.notebook.add(self.setup_page, text="  Setup  ")
             self.notebook.bind("<<NotebookTabChanged>>", self._workspace_tab_changed, add="+")
             self.workspace_nav_buttons = {}
@@ -433,6 +436,7 @@ def _run_window(restore=None):
                 (self.home_page, "Create"),
                 (self.clips_page, STUDIO_NAME),
                 (self.projects_page, "Projects"),
+                (self.uploads_page, "Uploads"),
                 (self.setup_page, "Setup"),
             ):
                 button = Btn(
@@ -473,7 +477,10 @@ def _run_window(restore=None):
             self.bind_all(
                 "<Control-Key-3>", lambda _event: self._select_workspace(self.projects_page)
             )
-            self.bind_all("<Control-Key-4>", lambda _event: self._select_workspace(self.setup_page))
+            self.bind_all(
+                "<Control-Key-4>", lambda _event: self._select_workspace(self.uploads_page)
+            )
+            self.bind_all("<Control-Key-5>", lambda _event: self._select_workspace(self.setup_page))
             self.bind_all(
                 "<Control-Key-l>",
                 focus_source_url,
@@ -758,13 +765,14 @@ def _run_window(restore=None):
             ).pack(side="left")
             tk.Label(
                 foot,
-                text="Ctrl+L URL  ·  Ctrl+1–4 tabs",
+                text="Ctrl+L URL  ·  Ctrl+1–5 tabs",
                 bg=BG,
                 fg=DIM,
                 font=(SANS, 9),
             ).pack(side="right")
 
             self._build_setup_page()
+            self._build_uploads_page()
             self._show_clip_welcome()
             self._show_projects(select=False)
 
@@ -861,6 +869,7 @@ def _run_window(restore=None):
                 str(self.home_page): "home",
                 str(self.clips_page): "clips",
                 str(self.projects_page): "projects",
+                str(self.uploads_page): "uploads",
                 str(self.setup_page): "setup",
             }
             self.restart_state = {
@@ -909,6 +918,7 @@ def _run_window(restore=None):
                 "home": self.home_page,
                 "clips": self.clips_page,
                 "projects": self.projects_page,
+                "uploads": self.uploads_page,
                 "setup": self.setup_page,
             }.get(state.get("page"), self.home_page)
             self.setup_view.open_tab(state.get("setup_tab") or "general")
@@ -940,6 +950,10 @@ def _run_window(restore=None):
                 self._show_projects(select=False)
             elif active_page is self.clips_page and self._clips_show_deleted_project():
                 self._show_clip_welcome()
+            elif active_page is self.clips_page:
+                self._show_upload_marks()
+            elif active_page is self.uploads_page:
+                self.uploads_view.shown()
             elif active_page is self.setup_page:
                 self.setup_view.shown()
 
@@ -983,6 +997,7 @@ def _run_window(restore=None):
                 WARN=WARN,
                 ERR=ERR,
             )
+            self.kit = kit
             self.setup_view = SetupPage(
                 self,
                 self.setup_page,
@@ -995,6 +1010,81 @@ def _run_window(restore=None):
                     auto_nasheed=self.auto_nasheed,
                     save_auto_nasheed=self.save_auto_nasheed,
                 ),
+            )
+
+        def _build_uploads_page(self):
+            """The Uploads tab (2.15.0): the queue and the clips already posted.
+            Everything about it lives in uploads_page.py."""
+
+            def count(waiting):
+                label = f"Uploads · {waiting}" if waiting else "Uploads"
+                button = self.workspace_nav_buttons[self.uploads_page]
+                if button.label != label:
+                    button.set_text(label)
+
+            self.uploads_view = UploadsPage(
+                self,
+                self.uploads_page,
+                self.kit,
+                SimpleNamespace(
+                    projects=self._saved_projects,
+                    count=count,
+                    play=self._open_path,
+                    open_project=self._open_project,
+                    pictures=self._load_project_pictures,
+                    blank=self._blank_picture,
+                    say=self.status.set,
+                ),
+            )
+            self.after(300, self.uploads_view.read)
+
+        def _add_upload_toggles(self, line, project_dir, clip):
+            """ "In queue" and "Uploaded" at the far right of a clip in the Studio:
+            the same marks as in the Uploads tab."""
+            made = {}
+            for mark, label, tips in (
+                ("uploaded", "Uploaded", ("Mark as uploaded", "Uploaded · click to undo")),
+                ("queued", "In queue", ("Add to your upload queue", "Remove from the queue")),
+            ):
+
+                def change(on, mark=mark):
+                    try:
+                        self.uploads_view.set_mark(project_dir, clip["path"], mark, on)
+                    except (OSError, ValueError) as exc:
+                        self._alert(f"The change could not be saved: {exc}")
+                    self._show_upload_marks()
+
+                made[mark] = ui.Toggle(line, label, tips, change)
+                made[mark].pack(side="right", padx=(px(4), 0))
+            self.clip_marks[Path(clip["path"]).name] = made
+            self._set_upload_toggles(made, clip)
+
+        @staticmethod
+        def _set_upload_toggles(toggles, clip):
+            now = uploads.state(clip)
+            for mark, toggle in toggles.items():
+                toggle.set(mark == now)
+
+        def _show_upload_marks(self):
+            """Read the open project's marks again: the Uploads tab, publishing or
+            a toggle may have changed them."""
+            marks = getattr(self, "clip_marks", None)
+            if not marks:
+                return
+            try:
+                saved = Path(self.clips_project_dir) / "project.json"
+                clips = json.loads(saved.read_text(encoding="utf-8")).get("clips", [])
+            except (OSError, ValueError):
+                return
+            for clip in clips:
+                toggles = marks.get(Path(str(clip.get("path") or "")).name)
+                if toggles and toggles["queued"].winfo_exists():
+                    self._set_upload_toggles(toggles, clip)
+
+        def _blank_picture(self):
+            """What stands in for a clip's small picture until it is read."""
+            return ui.shapes.blank(
+                (px(44), px(60)), px(8), SURF2, controls.ICONS / "transcript.png", px(20), DIM
             )
 
         def _spending_ok(self):
@@ -1120,6 +1210,7 @@ def _run_window(restore=None):
         def _show_clips(self, result, select=True):
             self.clip_job_view = None
             self.clip_post_views = {}
+            self.clip_marks = {}
             for item in result.get("clips", []):
                 item["post_text"] = clean_post_text(item.get("post_text", ""))
                 item["post_text_error"] = str(item.get("post_text_error") or "").strip()
@@ -1478,9 +1569,20 @@ def _run_window(restore=None):
                 metrics = tk.Frame(top, bg=SURF)
                 metrics.pack(side="right")
                 if clip.get("score") is not None:
-                    ui.tag(
+                    score_tag = ui.tag(
                         metrics, f"AI score {int(clip['score'])}%", T["score_bg"], T["score_fg"]
-                    ).pack(side="right", padx=(px(6), 0))
+                    )
+                    score_tag.pack(side="right", padx=(px(6), 0))
+                    judged = [
+                        f"{label} line {line['points']}/10: {line['reason']}"
+                        for label, line in (
+                            ("First", (clip.get("line_scores") or {}).get("first_line")),
+                            ("Last", (clip.get("line_scores") or {}).get("last_line")),
+                        )
+                        if line
+                    ]
+                    if judged:
+                        ui.tooltip(score_tag, "\n".join(judged))
                 ui.tag(metrics, f"{int(clip['duration'])} sec", SURF2, MUTED).pack(side="right")
                 if clip.get("needs_review"):
                     # Borderline score, or the content check was unsure whether
@@ -1499,8 +1601,10 @@ def _run_window(restore=None):
 
                 # Always there, also when it is empty.
                 about = tk.Frame(outer, bg=SURF, height=px(24))
-                about.pack(fill="x", padx=px(16), pady=(px(2), px(6)))
+                about.pack(fill="x", padx=px(16), pady=(px(6), px(7)))
                 about.pack_propagate(False)
+                if has_project:
+                    self._add_upload_toggles(about, project_dir, clip)
                 about_lines = []
                 if clip.get("needs_review"):
                     reasons = "; ".join(str(r) for r in clip.get("review_reasons") or [])
@@ -1735,6 +1839,9 @@ def _run_window(restore=None):
                         layout_actions,
                     )
                 )
+
+            # ``result`` can be older than the marks.
+            self._show_upload_marks()
 
             def relayout_clip_cards(_event=None):
                 available_width = max(px(320), canvas.winfo_width())
@@ -2056,6 +2163,7 @@ def _run_window(restore=None):
                     try:
                         project_dir = clip.get("project_dir") or Path(clip["path"]).parent
                         update_saved_clip(project_dir, clip["path"], published)
+                        uploads.published({**clip, "project_dir": str(project_dir)})
                     except (OSError, ValueError):
                         pass  # published; only the record could not be saved
                     updates.put(("done", published))
@@ -2076,6 +2184,8 @@ def _run_window(restore=None):
                         elif item[0] == "done":
                             published = item[1]
                             clip.update(published)
+                            self._show_upload_marks()
+                            self.uploads_view.read()
                             action_button.set_state(True)
                             action_button.tooltip = "Published to Instagram · publish again"
                             account_name = published["instagram_username"]
@@ -3276,9 +3386,7 @@ def _run_window(restore=None):
             for project in projects:
                 row = ttk.Frame(area, style="Card.TFrame", cursor="hand2")
                 row.pack(fill="x", padx=(0, px(8)), pady=(0, px(10)))
-                blank = ui.shapes.blank(
-                    (px(44), px(60)), px(8), SURF2, controls.ICONS / "transcript.png", px(20), DIM
-                )
+                blank = self._blank_picture()
                 picture = tk.Label(row, image=blank, bg=SURF, bd=0)
                 picture.image = blank
                 picture.pack(side="left", padx=(px(14), 0), pady=px(10))

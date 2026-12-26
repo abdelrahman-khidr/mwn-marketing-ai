@@ -1173,6 +1173,7 @@ def _story_highlight_scores(
                 "score": final,
                 "reason": story_clips.short_reason(outcome),
                 "criteria": outcome["criteria"],
+                "lines": story_clips.judged_lines(item["evaluation"]),
                 "needs_review": bool(review),
                 "review_reasons": review,
             }
@@ -1187,6 +1188,10 @@ def _story_highlight_scores(
         limit=MAX_CLIPS_PER_RUN,
         min_gap=story_clips.STORY_CLIP_GAP_SECONDS,
     )
+    # Only now, so a plain first line never costs a clip its place (2.15.0).
+    for candidate in ranked:
+        candidate["score"] = story_clips.shown_score(candidate["score"], candidate["lines"], cutoff)
+    selected.sort(key=lambda item: item["score"], reverse=True)
     for entry in scored:
         candidate, outcome = entry[0], entry[1]
         if any(candidate is item for item in unnamed):
@@ -1222,6 +1227,7 @@ def _story_highlight_scores(
                 gates_failed=outcome["gates_failed"],
                 low_criteria=outcome["low_criteria"],
                 criteria=outcome["criteria"],
+                lines=candidate["lines"],
                 needs_review=candidate["needs_review"],
                 review_reasons=candidate["review_reasons"],
                 selected=is_selected,
@@ -3126,6 +3132,8 @@ def _render_one(
             else caption_styles.CLASSIC_SEED
         )
     caption_style = caption_styles.generate_style(caption_style_seed)
+    # A clip that keeps its look also keeps the words that are coloured (2.15.0).
+    caption_style.key_words = 1 if window.get("old_key_words") else 2
     window["caption_style_seed"] = caption_style.seed
     window["caption_style"] = caption_style.summary()
     duration = max(1, timeline_duration(parts))
@@ -3477,6 +3485,8 @@ def rerender_clip(
         **{field: clip[field] for field in ZOOM_FIELDS if clip.get(field) is not None},
     }
     window["zooms"] = {"on": True, **(window.get("zooms") or {})}
+    if new_style is False and (clip.get("caption_style") or {}).get("key_words", 1) < 2:
+        window["old_key_words"] = True
     if new_style and window["zooms"].get("plan") != effects.PLAN:
         window["zooms"] = {"on": window["zooms"]["on"]}
     window.update(saved_speech(video_path, window))
@@ -3962,6 +3972,39 @@ def set_edges(window, entries, pauses, max_seconds, next_clip=None):
     return window
 
 
+def cut_repeats(window, entries, words, pauses, segments=()):
+    """Leave out a line the speaker said twice in a row (2.15.0, ``pacing.repeated_lines``).
+
+    The clip becomes one with several parts, like a stitched clip, so its
+    captions and zooms follow by themselves. Anything unexpected keeps the
+    clip whole.
+    """
+    from . import clip_edges
+
+    try:
+        parts = clip_timeline(window)
+        said, units = words_in_parts(words, parts), units_in_parts(entries, parts)
+        cuts = pacing.repeated_lines(parts, said, units, pauses)
+        saved = sum(cut["end"] - cut["start"] for cut in cuts)
+        if not cuts or timeline_duration(parts) - saved < clip_edges.LEAST_SECONDS:
+            return window
+        kept = pacing.without_pauses(parts, [(cut["start"], cut["end"]) for cut in cuts])
+        text = window["text"]
+        for cut in cuts:
+            text = text.replace(f"{cut['text']} {cut['again']}", cut["again"], 1)
+        pacing.move_words_to_sound(segments, cuts)
+    except Exception as exc:
+        print(f"[clip_engine] The clip keeps its repeated lines: {exc}")
+        return window
+    window.update(
+        segments=kept,
+        duration=timeline_duration(kept),
+        text=text,
+        repeats_cut=[cut["text"] for cut in cuts],
+    )
+    return window
+
+
 def set_pace(window, entries, words, pauses):
     """End a chosen clip on a finished sentence and add its end buffer; choose
     its opening line and the pauses to shorten (2.11.0).
@@ -4231,6 +4274,7 @@ def create_instagram_clips(
     for window in windows:
         following = next((s for s in starts if s >= float(window["end"]) - 0.3), None)
         set_edges(window, entries, audio_pauses, clip_length_limit(allow_longer), following)
+        cut_repeats(window, entries, spoken_words, audio_pauses, caption_segments)
         set_pace(window, entries, spoken_words, audio_pauses)
     all_caption_entries = []
     window_caption_indices = []
@@ -4411,6 +4455,7 @@ def create_instagram_clips(
                 "caption_style": window.get("caption_style", {}),
                 **{field: window[field] for field in ZOOM_FIELDS if field in window},
                 "score_reason": window.get("reason", ""),
+                "line_scores": window.get("lines", {}),
                 "semantic_summary": window.get("summary", ""),
                 "semantic_hook": window.get("hook", ""),
                 "context_label": window.get("context_label", ""),

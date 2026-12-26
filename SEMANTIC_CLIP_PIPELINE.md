@@ -22,6 +22,7 @@ With ChatGPT, clips are no longer chosen window by window: each window was judge
   - Before 2.8.16 any note rejected the clip. ChatGPT always writes one, for example "does not identify who offered Musa the extra years".
   - The model chose the range with the whole talk in view, so there is no second request to extend it.
 - **4. Strict Islamic-content scoring.** The model lists only the gates a clip fails or is unsure about (a gate it does not list passes), then scores each criterion with a reason of up to 6 words. Failing any gate rejects the clip whatever its score:
+  - **First and last line (since 2.15.0, `story-map-v14`).** The same request also gives the clip's first and last sentence 0-10 points each, strictly. Every missing point takes 1.5 off the score that is shown (`shown_score`), after the clips are chosen and never below 60, so it changes the order and not which clips are made. The points and reasons are in `line_scores` and appear when the mouse is on the score.
 
   | Gate | Fails when | Check |
   |---|---|---|

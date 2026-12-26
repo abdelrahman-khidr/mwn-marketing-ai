@@ -32,6 +32,9 @@ mwn_app/
   setup_page.py            the Setup tab (2.9.53); ui.py passes it widgets, colours and actions
   setup_nasheeds.py        its Nasheeds tab: the library, tones, default volume, the switch for new clips (2.9.67)
   setup_jobs.py            Setup's "What runs what" and "Spending" sections (2.9.54)
+  uploads.py               the upload queue and the "uploaded" marks, kept in each project.json (2.15.0);
+                           the Uploads tab and the toggles on the Studio's clips both use it
+  uploads_page.py          the Uploads tab, built like setup_page.py (2.15.0)
   jobs.py                  which model does each job, backups and prices (2.9.54)
   chatgpt.py               the one function that sends ChatGPT requests (2.9.54)
   progress.py              the percentage of a job: counted steps, or an estimate by time (2.9.77)

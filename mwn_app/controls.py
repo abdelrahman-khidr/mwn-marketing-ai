@@ -185,8 +185,8 @@ def build(theme_name, t, px):
                 self.create_image(0, 0, image=self.shape, anchor="nw")
 
     def words(label):
-        """The text of a button, and whether it opens a menu ("▾" at its end)."""
-        return label.rstrip(" ▾"), label.endswith("▾")
+        """The text of a button, and whether an arrow ends it ("▾", a menu, or "▴")."""
+        return label.rstrip(" ▾▴"), label.endswith(("▾", "▴"))
 
     def label_width(font, label):
         text, opens = words(label)
@@ -198,8 +198,8 @@ def build(theme_name, t, px):
         middle = button.h / 2
         button.create_text(x, middle, text=text, anchor="w", fill=color, font=button.f)
         if opens:
-            button.arrow = shapes.chevron(px(14), color, px(2) * 0.8)
-            left = x + button.f.measure(text) + px(6)
+            button.arrow = shapes.chevron(px(14), color, px(2) * 0.8, button.label.endswith("▴"))
+            left = x + button.f.measure(text) + (px(6) if text else px(3))
             button.create_image(left, middle, image=button.arrow, anchor="w")
 
     class Btn(Pressable):
@@ -296,6 +296,42 @@ def build(theme_name, t, px):
             x = (self.w - size - gap - label_width(self.f, self.label)) / 2
             self.create_image(x, self.h / 2, image=self.sign, anchor="w")
             draw_label(self, x + size + gap, color)
+
+    class Toggle(Pressable):
+        """A small word with a round mark that is switched on and off (2.15.0).
+        ``command`` gets the new state; ``set`` shows a state."""
+
+        def __init__(self, parent, text, tips, command, back=SURF):
+            self.f = tkfont.Font(family=SEMI, size=9)
+            self.label, self.tips, self.command, self.on = text, tips, command, False
+            super().__init__(parent, self.f.measure(text) + px(37), px(24), back)
+            tooltip(self, lambda: self.tips[self.on])
+            self._draw()
+
+        def press(self):
+            self.command(not self.on)
+
+        def set(self, on):
+            if on != self.on:
+                self.on = on
+                self._draw()
+
+        def paint(self):
+            side, over = px(14), self.hover or self.down
+            if self.on:
+                fill, color = t["badge_bg"], t["badge_fg"]
+                self.spot = shapes.dot(side, color)
+                self.sign = shapes.tick(side, fill, px(2) * 0.8)
+            else:
+                fill, color = (SURF2 if over else ""), (FG if over else MUTED)
+                self.spot = shapes.box(side, side, side / 2, "", color, 1)
+            self.back(fill, "", 12)
+            self.create_image(px(8), self.h / 2, image=self.spot, anchor="w")
+            if self.on:
+                self.create_image(px(8), self.h / 2, image=self.sign, anchor="w")
+            self.create_text(
+                px(28), self.h / 2, text=self.label, anchor="w", fill=color, font=self.f
+            )
 
     class OneLine(tk.Label):
         """Text that never takes more than one line: what does not fit ends in
@@ -806,7 +842,7 @@ def build(theme_name, t, px):
 
     return SimpleNamespace(
         Btn=Btn, IconAction=IconAction, Chip=Chip, Progress=Progress, Steps=Steps, Slider=Slider,
-        OneLine=OneLine,
+        OneLine=OneLine, Toggle=Toggle,
         shapes=shapes, segments=segments, tag=tag, check=check, field=field, card=card,
         section_header=section_header, popup=popup, show_popup=show_popup, tooltip=tooltip,
         menu=menu, close_menu=close_menu, current=current, title_bar=title_bar,

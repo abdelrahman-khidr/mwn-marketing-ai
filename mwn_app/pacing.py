@@ -94,6 +94,133 @@ def is_shortened_pause(before, after, cuts) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# A line said twice
+# ---------------------------------------------------------------------------
+# Only the very same words twice in a row, each time after a real pause: the
+# speaker started again. A line said three times, a changed word ("lose hope,
+# lose momentum") or a short sentence is said that way on purpose.
+REPEAT_WORDS = (2, 14)
+SHORT_SENTENCE_WORDS = 3
+REPEAT_SECONDS = (1.0, 6.0)  # what one cut may save
+REPEAT_PAUSE_SECONDS = 0.25
+REPEATS_AT_MOST = 3
+REPEAT_PART_SECONDS = 3.0  # what stays on both sides of a cut
+
+
+def _plain(text) -> str:
+    return re.sub(r"[^\w']", "", str(text).lower().replace("’", "'"))
+
+
+def repeated_lines(parts, words, units, pauses) -> list[dict[str, Any]]:
+    """The first of two identical lines, ``[{"start", "end", "text", "again"}]``.
+
+    ``start``-``end`` is what to leave out, from silence to silence. Never
+    beside Arabic, in a question or a prayer, or with a sacred name in it.
+    """
+    passages = arabic_passages(words, units)
+    found = []
+    for part in parts:
+        said = [
+            word
+            for word in words
+            if word["start"] >= part["start"] - 0.05
+            and word["end"] <= part["end"] + 0.05
+            and _plain(word["text"])
+        ]
+        plain = [_plain(word["text"]) for word in said]
+        number = 1
+        while number < len(said):
+            for count in range(REPEAT_WORDS[1], REPEAT_WORDS[0] - 1, -1):
+                again, after = number + count, number + 2 * count
+                line = plain[number:again]
+                if after > len(said) or plain[again:after] != line:
+                    continue
+                cut = _repeat_cut(part, said, plain, number, count, pauses, passages)
+                if cut:
+                    found.append(cut)
+                number = after - 1
+                break
+            number += 1
+    # The longest ones when there are many: every cut can be seen.
+    found = sorted(found, key=lambda cut: cut["start"] - cut["end"])[:REPEATS_AT_MOST]
+    kept, last = [], None
+    for cut in sorted(found, key=lambda cut: cut["start"]):
+        if last is None or cut["start"] - last >= REPEAT_PART_SECONDS:
+            kept.append(cut)
+            last = cut["end"]
+    return kept
+
+
+def _repeat_cut(part, said, plain, number, count, pauses, passages):
+    again, after = number + count, number + 2 * count
+    line = plain[number:again]
+    text = " ".join(str(word["text"]).strip() for word in said[number:again])
+    if len(set(line)) == 1 or plain[after : after + count] == line or plain[max(0, number - count) : number] == line:
+        return None  # said three times
+    if (_ENDS_SENTENCE.search(text) and count <= SHORT_SENTENCE_WORDS) or "?" in text:
+        return None
+    if has_arabic_script(text) or is_transliteration_candidate(text) or _SACRED_NAME.search(text):
+        return None
+    if re.search(r"\b(?:allah|lord|amen|ameen|amin)\b", text, re.IGNORECASE):
+        return None
+
+    def pause(place):
+        """The longest silence between the word at ``place`` and the one before it.
+
+        Whisper stretches words into the silence beside them, so a word is
+        where the sound is: the left one is heard before the silence and the
+        right one after it. Otherwise the cut could take a "but" with it.
+        """
+        left, right = said[place - 1], said[place]
+        heard_until = max(right["end"], said[place + 1]["start"])
+        near = [
+            (a, b)
+            for a, b in pauses or []
+            if left["start"] < a - 0.05
+            and a < right["start"] + 0.15
+            and b > left["end"] - 0.3
+            and heard_until > b + 0.05
+        ]
+        a, b = max(near, key=lambda item: item[1] - item[0], default=(0.0, 0.0))
+        return (a, b) if b - a >= REPEAT_PAUSE_SECONDS else None
+
+    before, between = pause(number), pause(again)
+    if not before or not between or before == between:
+        return None
+    start = min(before[0] + KEPT_AFTER, (before[0] + before[1]) / 2)
+    end = max(between[1] - KEPT_BEFORE, (between[0] + between[1]) / 2)
+    if not REPEAT_SECONDS[0] <= end - start <= REPEAT_SECONDS[1]:
+        return None
+    if start - part["start"] < REPEAT_PART_SECONDS or part["end"] - end < REPEAT_PART_SECONDS:
+        return None
+    if _blocked(start - 0.5, end + 0.5, passages):
+        return None
+    return {
+        "start": round(start, 3),
+        "end": round(end, 3),
+        "text": text,
+        "again": " ".join(str(word["text"]).strip() for word in said[again:after]),
+        # When the first word of each is said: for the captions.
+        "first_words": [said[number]["start"], said[again]["start"]],
+    }
+
+
+def move_words_to_sound(segments, cuts) -> None:
+    """Time the first word of both lines after the silence before it.
+
+    Whisper often starts it in the silence, on the other side of the cut, and
+    its caption would then be shown with the wrong words.
+    """
+    for cut in cuts:
+        for moment, start in zip(cut["first_words"], (cut["start"], cut["end"])):
+            for segment in segments:
+                for word in segment.get("words") or []:
+                    if abs(float(word["start"]) - moment) < 0.001 and float(word["start"]) < start:
+                        word["start"] = start
+                        word["end"] = max(float(word["end"]), start + 0.15)
+
+
+# ---------------------------------------------------------------------------
 # A clean ending
 # ---------------------------------------------------------------------------
 END_HOLD_SECONDS = 1.0  # the picture stays this long after the last word

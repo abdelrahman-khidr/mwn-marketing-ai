@@ -431,6 +431,7 @@ class CaptionStyle:
     word_highlight: bool = False
     highlight_scale: int = 100
     keyword_color: bool = False
+    key_words: int = 2  # how they are chosen: 1 = by length only (before 2.15.0)
     max_keywords: int = 0  # keyword colour on at most this many words per cue (0 = all)
     bottom_y: int = CAPTION_BOTTOM_Y
     edge_blur: float = 0.0
@@ -1440,6 +1441,54 @@ def _join(pieces: list[str], breaks: set[int]) -> str:
     return "".join(out)
 
 
+# Long words that carry no meaning of their own: never coloured (2.15.0).
+_PLAIN_WORDS = frozenset(
+    """about above across actually after again against almost already although always among another
+    anybody anymore anyone anything anyway anyways anywhere around available basically because before
+    behind being believe between beyond certain certainly clearly comfortable coming completely
+    considered couldn currently definitely depending described despite different difference directly
+    discuss discussed discussing doesn doing during either else especially essentially eventually
+    everybody everyone everything everywhere exactly example examples except explain explained
+    explaining finally following forward further general generally getting going gonna happen
+    happened happening happens having however including inside instead involved itself literally
+    looking making maybe mention mentioned mentioning moving myself normally nothing obviously
+    ourselves outside particular particularly perhaps personally possible possibly pretty previous
+    previously probably putting rather really recently regarding regardless saying section several
+    should shouldn similar simply somebody someone something sometimes somewhere specific
+    specifically started starting suddenly supposed taking talked talking telling thankfully
+    themselves therefore these things thinking those though through throughout together towards
+    trying typically understand understood unfortunately usually various wanted wanting whatever
+    whenever where wherever whether which whichever whoever within without wondering working
+    wouldn right allowed amongst building carried concerning continue figured missing
+    willing subhanahu sayyidina sayyidna wasalam wassalam wasallam salallahu sallallahu alayhi
+    radiallahu yourself yourselves herself himself seriously honestly absolutely definitively"""
+    .split()
+)
+
+
+def _key_word_strengths(words: list[str]) -> dict[int, float]:
+    """The words of a caption worth a colour and how strong each is (2.15.0).
+
+    Numbers, then words that name something to feel or to picture ("rights",
+    "parents"), then other long words. A caption may have none.
+    """
+    from .effects import word_strength
+
+    found = {}
+    for index, word in enumerate(words):
+        core = re.sub(r"^\W+|\W+$", "", word)
+        plain = re.split(r"['’]", core.lower())[0]
+        if plain in _PLAIN_WORDS:
+            continue
+        if re.fullmatch(r"\d[\d,.:%]*", core):
+            found[index] = 5.0
+        elif strength := word_strength(plain):
+            found[index] = 2.0 + strength
+        elif len(plain) >= 7 and plain.isalpha():
+            found[index] = 1.0 + min(len(plain), 12) / 100
+    return found
+
+
 def _colored_words(
     words: list[str], style: CaptionStyle, active: int | None, breaks: set[int] | None = None
 ) -> str:
@@ -1448,7 +1497,13 @@ def _colored_words(
     accent = ass_color(style.accent_color)
     keywords = set()
     if active is None and style.keyword_color:
-        keywords = {i for i, word in enumerate(words) if KEYWORD_RE.match(word)}
+        chosen = _key_word_strengths(words)
+        if style.key_words < 2:
+            keywords = {i for i, word in enumerate(words) if KEYWORD_RE.match(word)}
+        elif style.max_keywords:
+            keywords = set(sorted(chosen, key=lambda i: (-chosen[i], i))[: style.max_keywords])
+        else:
+            keywords = set(chosen)
         if style.max_keywords and len(keywords) > style.max_keywords:
             # Keep the strongest: numbers first, then the longest words.
             def strength(i: int) -> tuple[bool, int]:

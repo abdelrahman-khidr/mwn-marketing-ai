@@ -50,7 +50,8 @@ from .semantic_boundaries import clean_segment, skip_opener, validate_candidate
 # v12 (2.9.6): no post copy in this request; it is written only when the user
 # presses "Post text" on a clip they want to publish.
 # v13 (2.11.1): a clip without a clean start or end is kept and flagged.
-STORY_MAP_VERSION = "story-map-v13"
+# v14 (2.15.0): the first and last line judged apart, for the score only.
+STORY_MAP_VERSION = "story-map-v14"
 # Stitched clips (2.9.0). The team's editors cut tangents, repetition and
 # asides out of a story and join what is left; until 2.9.0 a clip was one
 # continuous range. Parts stay in spoken order and inside one story (user
@@ -157,6 +158,18 @@ CRITERIA_QUESTIONS = {
     "stands_alone": "a viewer who has not seen the talk knows who, where and what",
     "engagement": "opens with a vivid scene, a question or an emotional beat",
     "clean_audio": "no long untranscribed stretch, no cut mid-word",
+}
+# The first and last line, judged apart (2.15.0). Points missing here lower the
+# score that is shown, so the clips to post first stand out. They never decide
+# whether a clip is made: that is done with the criteria above.
+LINE_POINTS = 10
+LINE_COST = 1.5  # what each missing point takes off the shown score
+LINES = {
+    "first_line": "the clip's first sentence, heard alone by someone scrolling past: 9-10 only if "
+    "it is a claim, question, scene or warning that makes them stay; 5-6 clear but plain; 0-3 a "
+    "warm-up ('I want to talk about'), a reference to earlier talk, or half a sentence",
+    "last_line": "the clip's last sentence: 9-10 only if it lands the point and could be quoted; "
+    "5-6 finished but flat; 0-3 it trails off, promises something not in the clip, or moves on",
 }
 # The user chose 60 (2026-11-25); scores below 60 + 5 are kept but flagged.
 SCORE_CUTOFF = 60
@@ -295,6 +308,7 @@ STORY_CLIPS_SCHEMA: dict[str, Any] = {
                         "required": list(CRITERIA),
                         "additionalProperties": False,
                     },
+                    **{name: _criterion_item(LINE_POINTS) for name in LINES},
                 },
                 "required": [
                     "story",
@@ -309,6 +323,7 @@ STORY_CLIPS_SCHEMA: dict[str, Any] = {
                     "opening_refers_to",
                     "gate_problems",
                     "scores",
+                    *LINES,
                 ],
                 "additionalProperties": False,
             },
@@ -324,6 +339,7 @@ _GATE_LINES = "; ".join(f"{gate} fails if {GATE_QUESTIONS[gate]}" for gate in GA
 _CRITERIA_LINES = "; ".join(
     f"{name} 0-{weight}: {CRITERIA_QUESTIONS[name]}" for name, weight in CRITERIA.items()
 )
+_LINE_LINES = "; ".join(f"{name} 0-{LINE_POINTS}: {text}" for name, text in LINES.items())
 STORY_CLIPS_SYSTEM = (
     "You get a whole Islamic talk (English, Arabic or mixed) as lines 'ID text'; a line [m:ss] "
     "marks the time at that point. Work in three steps and answer in the JSON schema.\n"
@@ -373,7 +389,9 @@ STORY_CLIPS_SYSTEM = (
     "says in at most 12 words what was left out and why; empty for one part.\n"
     "3 CHECK each clip (the joined parts). gate_problems lists only gates that fail or that you are unsure about "
     f"(fails=false when unsure): {_GATE_LINES}. Then score each criterion with a reason of at "
-    f"most 6 words: {_CRITERIA_LINES}.\n"
+    f"most 6 words: {_CRITERIA_LINES}. Then judge two lines strictly and apart from those "
+    f"scores, with a reason of at most 8 words: {_LINE_LINES}. Most lines earn 4-7; use the whole "
+    "scale so that clips differ. A weak line is never a reason to leave a clip out.\n"
     "Never judge whether a hadith is authentic, issue a ruling or correct the speaker: judge "
     "only whether the clip faithfully shows what the speaker said, in context. Keep titles and "
     "lessons to at most 12 words and gate reasons to at most 10."
@@ -660,6 +678,7 @@ def clips_from_answer(
                 "evaluation": {
                     "gate_problems": item.get("gate_problems"),
                     "scores": item.get("scores"),
+                    **{name: item.get(name) for name in LINES},
                 },
             }
         )
@@ -1070,6 +1089,29 @@ def strict_score(
         "criteria": points,
         "low_criteria": low,
     }
+
+
+def judged_lines(evaluation: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    """``{"first_line": {"points", "reason"}, ...}``, only the lines that were judged."""
+    judged = {}
+    for name in LINES:
+        answer = evaluation.get(name) if isinstance(evaluation, dict) else None
+        points = answer.get("points") if isinstance(answer, dict) else None
+        if type(points) is int:
+            judged[name] = {
+                "points": max(0, min(LINE_POINTS, points)),
+                "reason": str(answer.get("reason", ""))[:120],
+            }
+    return judged
+
+
+def shown_score(score: int, lines: dict[str, dict[str, Any]], cutoff: int) -> int:
+    """``score`` less what weak first and last lines cost, for a clip that passed.
+
+    Never below the cut-off, so a clip that is kept doesn't look refused.
+    """
+    lost = sum(LINE_POINTS - line["points"] for line in lines.values())
+    return max(min(score, cutoff), round(score - LINE_COST * lost))
 
 
 def short_reason(result: dict[str, Any]) -> str:

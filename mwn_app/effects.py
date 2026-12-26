@@ -68,6 +68,22 @@ def line_strength(text: str) -> float:
     return max(0.0, score - 0.8 * len(_FILLER.findall(text)))
 
 
+# Strong in a sentence, but nothing to look at as one coloured word.
+_ONLY_IN_A_LINE = frozenset(
+    "why always never must need stop only everything everyone nothing nobody matter matters change "
+    "real imagine remember reality".split()
+)
+
+
+def word_strength(word: str) -> float:
+    """How well one word in lower case carries a caption by itself: 0, 1 or 2."""
+    if word in _ONLY_IN_A_LINE:
+        return 0.0
+    if _CONCRETE.fullmatch(word):
+        return 1.0
+    return 2.0 if _STRONG.fullmatch(word) else 0.0
+
+
 # The speaker turns to the point: "but the problem with this topic is ...".
 _TURN = re.compile(
     r"(?:^|[.?!,;]\s*|\b(?:and|so)\s+)(?:but|however|instead)\b"

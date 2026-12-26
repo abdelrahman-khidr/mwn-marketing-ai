@@ -171,6 +171,11 @@ def write_json_atomic(path, data) -> None:
 POST_COPY_FIELDS = ("post_text", "post_text_error", "title", "hook")
 
 
+# The Uploads tab's marks (2.15.0): changed there and by publishing only, so an
+# older copy of the clip never undoes them.
+UPLOAD_FIELDS = ("upload", "upload_order", "uploaded_at")
+
+
 def merge_post_copy(manifest_path, generated_clips) -> dict:
     """Apply background post copy to a saved manifest without undoing gallery edits.
 
@@ -289,7 +294,11 @@ def update_saved_clip(project_dir, clip_path, changes) -> dict:
     for item in manifest.get("clips", []):
         if isinstance(item, dict) and item.get("path") == target:
             item.update(
-                {key: value for key, value in changes.items() if key not in POST_COPY_FIELDS}
+                {
+                    key: value
+                    for key, value in changes.items()
+                    if key not in (*POST_COPY_FIELDS, *UPLOAD_FIELDS)
+                }
             )
     write_json_atomic(manifest_path, manifest)
     return manifest
