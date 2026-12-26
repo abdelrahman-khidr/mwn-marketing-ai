@@ -1,16 +1,20 @@
 """The Setup tab's health check: is everything the app needs on this PC? (2.9.53)
 
 Every check reads files on this computer; nothing is sent, downloaded or
-changed. Repairs are started by the user from the Setup tab.
+changed. Repairs and ``update_downloader`` are started by the user from the
+Setup tab.
 """
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import urllib.request
 from dataclasses import dataclass
 from datetime import date
 from importlib import metadata
@@ -108,7 +112,7 @@ def _downloader(today: date | None = None) -> Check:
     except ValueError:
         made = None
     if made is None:
-        return Check("youtube", title, "ok", f"Version {version}.", "update", "Update")
+        return Check("youtube", title, "ok", f"Version {version}.", "update", "Check for update")
     shown = f"{made.day} {made:%b %Y}"
     if ((today or date.today()) - made).days > OLD_DOWNLOADER_DAYS:
         return Check(
@@ -120,7 +124,46 @@ def _downloader(today: date | None = None) -> Check:
             "update",
             "Update",
         )
-    return Check("youtube", title, "ok", f"Ready (version from {shown}).", "update", "Update")
+    return Check(
+        "youtube", title, "ok", f"Ready (version from {shown}).", "update", "Check for update"
+    )
+
+
+def update_downloader() -> Check:
+    """Install the newest YouTube downloader and say what came of it.
+
+    pip also reports success when it could not look for a newer version, so
+    "newest" is only said when the download site could be reached.
+    """
+    title = "YouTube downloader"
+    try:
+        before = metadata.version("yt-dlp")
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"],
+            check=True,
+            capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        importlib.invalidate_caches()
+        after = metadata.version("yt-dlp")
+        if after == before:
+            with urllib.request.urlopen("https://pypi.org/simple/yt-dlp/", timeout=15):
+                pass
+    except Exception as exc:
+        print(f"[health] The YouTube downloader was not updated: {exc}")
+        return Check(
+            "youtube",
+            title,
+            "warn",
+            "Could not check for an update. Check your internet connection and try again.",
+            "update",
+            "Try again",
+        )
+    if after != before:
+        text = f"Updated to version {after}. Restart the app to use it."
+    else:
+        text = f"You have the newest version ({after})."
+    return Check("youtube", title, "ok", text)
 
 
 def _graphics_card() -> str:

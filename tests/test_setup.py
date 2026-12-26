@@ -217,6 +217,26 @@ class HealthTests(unittest.TestCase):
             old = health._downloader(date(2027, 3, 1))
         self.assertEqual((old.state, old.fix), ("warn", "update"))
 
+    def test_the_downloader_update_says_what_it_found(self):
+        def update(versions, site=None, pip=None):
+            with (
+                mock.patch.object(health.metadata, "version", side_effect=versions),
+                mock.patch.object(health.subprocess, "run", side_effect=pip),
+                mock.patch.object(health.urllib.request, "urlopen", site or mock.MagicMock()),
+                mock.patch("builtins.print"),
+            ):
+                return health.update_downloader()
+
+        newest = update(["2026.12.12", "2026.12.12"])
+        self.assertIn("newest version", newest.text)
+        self.assertEqual((newest.state, newest.fix), ("ok", ""))  # nothing left to press
+        self.assertIn("Restart", update(["2026.12.12", "2027.1.2"]).text)
+        # pip reports success offline too: that is not "newest".
+        offline = update(["2026.12.12"] * 2, site=mock.Mock(side_effect=OSError("offline")))
+        failed = update(["2026.12.12"], pip=OSError("no pip"))
+        for result in (offline, failed):
+            self.assertEqual((result.state, result.fix), ("warn", "update"))
+
     def test_disk_space(self):
         with mock.patch.object(health, "_folder_size", return_value=0):
             for free, state in ((100, "ok"), (10, "warn"), (2, "bad")):

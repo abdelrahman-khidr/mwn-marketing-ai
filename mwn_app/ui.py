@@ -3866,7 +3866,7 @@ def _run_window(restore=None):
                 return
             self._set_busy(True)
             self.cancel_btn.set_state(False)
-            self.status.set("Updating yt-dlp (keeps YouTube downloads working)...")
+            self.status.set("Checking for a newer YouTube downloader...")
             estimate, running = Progress(25), [True]
 
             def show_percent():
@@ -3875,21 +3875,13 @@ def _run_window(restore=None):
                     self.after(250, show_percent)
 
             def run():
-                try:
-                    subprocess.run(
-                        [sys.executable, "-m", "pip", "install", "-U", "yt-dlp[default]"],
-                        check=True,
-                        capture_output=True,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                    self.q.put(
-                        ("idle", "Components updated. Restart the app to use the new version.")
-                    )
-                except Exception as ex:
-                    self.q.put(("idle", f"Update failed: {ex}"))
+                from . import health
+
+                result = health.update_downloader()
+                self.q.put(("idle", f"YouTube downloader: {result.text}"))
                 running[0] = False
                 if done:
-                    self.q.put(("ui_call", done))
+                    self.q.put(("ui_call", lambda: done(result)))
 
             show_percent()
             threading.Thread(target=run, daemon=True).start()

@@ -30,6 +30,7 @@ class SetupPage:
     def __init__(self, window, page, kit: SimpleNamespace, actions: SimpleNamespace):
         self.window, self.page, self.kit, self.actions = window, page, kit, actions
         self.checks: list[health.Check] | None = None
+        self.downloader: health.Check | None = None  # what the last update found
         self.checking = False
         self.updating = False
         self.testing: set[str] = set()
@@ -505,6 +506,8 @@ class SetupPage:
             return
         colors = {"ok": k.OK, "warn": k.WARN, "bad": k.ERR}
         for index, check in enumerate(self.checks):
+            if check.id == "youtube" and self.downloader:
+                check = self.downloader
             if index:
                 tk.Frame(self.health_box, bg=k.LINE, height=1).pack(fill="x")
             row = tk.Frame(self.health_box, bg=k.SURF)
@@ -527,7 +530,7 @@ class SetupPage:
                 working = check.fix == "update" and self.updating
                 button = k.Btn(
                     row,
-                    "Updating… 0%" if working else check.fix_label,
+                    "Checking… 0%" if working else check.fix_label,
                     lambda chosen=check.fix: self.fix(chosen),
                     "ghost" if check.state == "ok" else "secondary",
                     padx=12,
@@ -539,7 +542,7 @@ class SetupPage:
                 if working:
                     self._show_percent(
                         self.update_progress,
-                        lambda percent, made=button: made.set_text(f"Updating… {percent}%"),
+                        lambda percent, made=button: made.set_text(f"Checking… {percent}%"),
                         lambda made=button: self.updating and made.winfo_exists(),
                     )
             text = tk.Label(
@@ -568,8 +571,9 @@ class SetupPage:
             self.update_progress = Progress(25)
             self._draw_health()
 
-            def updated():
+            def updated(result):
                 self.updating = False
+                self.downloader = result
                 self.check()
 
             self.actions.update(updated)

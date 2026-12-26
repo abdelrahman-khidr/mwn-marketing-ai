@@ -511,7 +511,7 @@ def friendly_error(ex):
         )
     if "no space" in low:
         return "Not enough free disk space."
-    return f"Something went wrong: {m}\n\nTip: open Setup, press Update next to YouTube downloader, and try again."
+    return f"Something went wrong: {m}\n\nTip: open Setup, update the YouTube downloader there, restart the app and try again."
 
 
 def correct_transcript(segments) -> int:
