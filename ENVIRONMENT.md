@@ -23,19 +23,35 @@ The app does not load `.env` files or plaintext key files; `.env.example` only l
 
 Setup lists every job, what does it and what steps in **if that fails** (2.9.54). A change applies to the next request. The defaults are what the app used before.
 
-| Level | Model | USD per 1M tokens: sent / answered |
-|---|---|---|
-| Best quality | `gpt-6.3-astra` | 8 / 40 |
-| Balanced | `gpt-6.2-sol` | 2 / 10 |
-| Low cost | `gpt-6.1-terra` | 1 / 5 |
-| This PC | Whisper, or the local model in Ollama | Free |
+Every current OpenAI model that takes the app's requests can be chosen per job (2.14.0). The list shows what one use is estimated to cost, from its usual length and OpenAI's list prices (read 2026-12-26). A model that thinks longer can cost more.
+
+| Choice | Model | USD per 1M tokens: sent / answered | A talk | A post | A cover |
+|---|---|---|---|---|---|
+| GPT-6.3 Astra (best quality) | `gpt-6.3-astra` | 8 / 40 | $0.33 | $0.01 | 0.46¢ |
+| GPT-6.2 Sol (balanced) | `gpt-6.2-sol` | 2 / 10 | $0.08 | 0.34¢ | 0.12¢ |
+| GPT-6.1 Terra (low cost) | `gpt-6.1-terra` | 1 / 5 | $0.04 | 0.17¢ | 0.06¢ |
+| GPT-6 Luna | `gpt-6-luna` | 0.1 / 0.5 | 0.41¢ | 0.02¢ | under 0.01¢ |
+| GPT-6.2 Astra | `gpt-6.2-astra` | 8 / 40 | $0.33 | $0.01 | 0.46¢ |
+| GPT-6.1 Sol | `gpt-6.1-sol` | 2 / 10 | $0.08 | 0.34¢ | 0.12¢ |
+| GPT-6 Astra | `gpt-6-astra` | 10 / 50 | $0.41 | $0.02 | 0.58¢ |
+| GPT-6 Sol | `gpt-6-sol` | 2 / 10 | $0.08 | 0.34¢ | 0.12¢ |
+| GPT-5.6 Sol | `gpt-5.6-sol` | 5 / 30 | $0.24 | 0.91¢ | 0.30¢ |
+| GPT-5.6 Terra | `gpt-5.6-terra` | 2 / 12 | $0.09 | 0.36¢ | 0.12¢ |
+| GPT-5.6 Luna | `gpt-5.6-luna` | 0.2 / 1.2 | 0.95¢ | 0.04¢ | 0.01¢ |
+| GPT-5.5 | `gpt-5.5` | 5 / 30 | $0.24 | 0.91¢ | 0.30¢ |
+| GPT-5.4 | `gpt-5.4` | 2.5 / 15 | $0.12 | 0.46¢ | 0.15¢ |
+| GPT-5.4 Mini | `gpt-5.4-mini` | 0.75 / 4.5 | $0.04 | 0.14¢ | 0.05¢ |
+| GPT-5.2 | `gpt-5.2` | 1.75 / 14 | $0.10 | 0.36¢ | 0.12¢ |
+| This PC | Whisper, or the local model in Ollama | Free | Free | - | - |
+
+Not offered: GPT-5.2 Pro and GPT-5.4 Pro (they can't answer in the fixed form the app needs), GPT-5.5 Pro (it can take minutes, so a request could be paid for without an answer), and models OpenAI is retiring.
 
 - A free backup steps in by itself: this PC, for choosing clips.
 - A paid backup asks first, once, with the reason and the usual price. A failed request may already have been charged, so the app never sends one again by itself.
 
 ### Spending
 
-This month's cost per job, estimated at list prices (read 2026-12-22) from the app's own log, `runtime/openai_usage.log`. Requests of features the app no longer has are under "Other ChatGPT use". Requests that got no answer are not in it, though they may be charged. OpenAI's own page shows the real bill. With a monthly amount set, the app asks before the next paid request once the estimate reaches it. It is a warning, not a block.
+This month's cost per job, estimated at list prices (read 2026-12-26) from the app's own log, `runtime/openai_usage.log`. Requests of features the app no longer has are under "Other ChatGPT use". Requests that got no answer are not in it, though they may be charged. OpenAI's own page shows the real bill. With a monthly amount set, the app asks before the next paid request once the estimate reaches it. It is a warning, not a block.
 
 ## Automatically configured paths
 

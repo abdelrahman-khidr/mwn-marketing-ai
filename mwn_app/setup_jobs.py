@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 from . import jobs, spending
 
-CHOICE_WIDTH = 28  # average characters: the longest label must fit
+LEVEL_WIDTH = 38  # average characters: the longest label must fit
+BACKUP_WIDTH = 28
 
 
 class JobsSection:
@@ -45,8 +46,8 @@ class JobsSection:
     @staticmethod
     def _intro():
         return (
-            "Best quality, Balanced and Low cost are ChatGPT models, from strongest to "
-            "cheapest. Prices are the usual cost at list price. A free backup steps in by "
+            "Choose the ChatGPT model for each job. The price is an estimate of what one use "
+            "costs with that model; one that thinks longer can cost more. A free backup steps in by "
             "itself; a paid one asks you first, because a failed request may already have been "
             "charged."
         )
@@ -71,7 +72,7 @@ class JobsSection:
             row.detail.configure(wraplength=width)
         self.wrapped[0].configure(wraplength=max(self.kit.px(240), event.width))
 
-    def _choice(self, line, column, options, save):
+    def _choice(self, line, column, options, save, width):
         """A drop-down of (value, label) pairs, or plain text for a single one."""
         k = self.kit
         if len(options) < 2:
@@ -82,7 +83,8 @@ class JobsSection:
         made = k.ttk.Combobox(
             self.table,
             state="readonly",
-            width=CHOICE_WIDTH,
+            width=width,
+            height=16,
             style="Dark.TCombobox",
             font=(k.SANS, 9),
         )
@@ -112,12 +114,14 @@ class JobsSection:
             1,
             [(name, jobs.level_label(item.id, name)) for name in item.levels],
             lambda value: self._save(jobs.set_level, item.id, value),
+            LEVEL_WIDTH,
         )
         row.backup = self._choice(
             line + 1,
             2,
             [(name, name) for name in item.backups],
             lambda value: self._save(jobs.set_backup, item.id, value),
+            BACKUP_WIDTH,
         )
         self.rows[item.id] = row
 

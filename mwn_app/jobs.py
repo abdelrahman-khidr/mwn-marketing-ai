@@ -26,24 +26,47 @@ from .config import (
 from .settings import load_settings, save_settings
 
 # USD per 1M tokens: input, input from OpenAI's cache, output
-# (developers.openai.com/api/docs/pricing, read 2026-12-22).
+# (developers.openai.com/api/docs/pricing, read 2026-12-26; requests above
+# 272,000 input tokens cost more, far beyond any talk).
 PRICES = {
     OPENAI_BEST_MODEL: (8.0, 0.40, 40.0),
     OPENAI_RESPONSE_MODEL: (2.0, 0.10, 10.0),
     OPENAI_LOW_MODEL: (1.0, 0.05, 5.0),
-    "gpt-6-luna": (0.10, 0.01, 0.50),  # no longer used; prices earlier requests in the log
+    "gpt-6-luna": (0.10, 0.01, 0.50),
+    "gpt-6.2-astra": (8.0, 0.40, 40.0),
+    "gpt-6.1-sol": (2.0, 0.10, 10.0),
+    "gpt-6-astra": (10.0, 1.00, 50.0),
+    "gpt-6-sol": (2.0, 0.20, 10.0),
+    "gpt-5.6-sol": (5.0, 0.50, 30.0),
+    "gpt-5.6-terra": (2.0, 0.20, 12.0),
+    "gpt-5.6-luna": (0.20, 0.02, 1.20),
+    "gpt-5.5": (5.0, 0.50, 30.0),
+    "gpt-5.4": (2.50, 0.25, 15.0),
+    "gpt-5.4-mini": (0.75, 0.075, 4.50),
+    "gpt-5.2": (1.75, 0.175, 14.0),
 }
-MODELS = {
+SUGGESTED = {
     "best": OPENAI_BEST_MODEL,
     "balanced": OPENAI_RESPONSE_MODEL,
     "low": OPENAI_LOW_MODEL,
 }
-LABELS = {
-    "best": "Best quality",
-    "balanced": "Balanced",
-    "low": "Low cost",
-    "pc": "This PC",
-}
+# Every other model that takes the app's requests: the Responses API with a JSON
+# schema and "low" and "medium" reasoning (each model's own page, 2026-12-26).
+# Left out: the Pro models (no JSON schema, or minutes per answer, so a request
+# could be paid for and given up on) and those OpenAI marks as deprecated.
+OTHER_MODELS = tuple(name for name in PRICES if name not in SUGGESTED.values())
+MODELS = {**SUGGESTED, **{name: name for name in OTHER_MODELS}}
+
+
+def model_title(name: str) -> str:
+    """'gpt-6.2-sol' as 'GPT-6.2 Sol'"""
+    maker, version, *kind = name.split("-")
+    return " ".join([f"{maker.upper()}-{version}", *(word.title() for word in kind)])
+
+
+LABELS = {**{level: model_title(name) for level, name in MODELS.items()}, "pc": "This PC"}
+_NOTES = {"best": " (best quality)", "balanced": " (balanced)", "low": " (low cost)"}
+_CHATGPT = tuple(SUGGESTED)
 
 
 @dataclass(frozen=True)
@@ -75,7 +98,7 @@ JOBS = (
         "Choose clips",
         "Reads the whole talk and picks the best moments.",
         "Sends the talk's transcript, unless it runs on this PC.",
-        ("best", "balanced", "low", "pc"),
+        (*_CHATGPT, "pc", *OTHER_MODELS),
         "balanced",
         ("pc", "off"),
         "a talk",
@@ -88,7 +111,7 @@ JOBS = (
         "Post text",
         "Writes a clip's caption and hashtags.",
         "Sends that clip's transcript.",
-        ("best", "balanced", "low"),
+        (*_CHATGPT, *OTHER_MODELS),
         "balanced",
         ("ask", "off"),
         "a post",
@@ -102,7 +125,7 @@ JOBS = (
         "Cover titles",
         "Writes a clip's short cover title.",
         "Sends that clip's transcript.",
-        ("best", "balanced", "low"),
+        (*_CHATGPT, *OTHER_MODELS),
         "balanced",
         ("ask", "off"),
         "a cover",
@@ -173,10 +196,12 @@ def trying(job_id: str, chosen: str):
 
 
 def other_level(job_id: str) -> str:
-    """The ChatGPT level to offer as a backup: the next cheaper one, or the
-    next better one when the cheapest failed. "" when there is none."""
-    choices = [name for name in job(job_id).levels if name in MODELS]
+    """The ChatGPT level to offer as a backup: the next cheaper suggested one,
+    or the next better one when the cheapest failed. "" when there is none."""
+    choices = [name for name in job(job_id).levels if name in SUGGESTED]
     now = level(job_id)
+    if now in OTHER_MODELS and choices:
+        return "balanced"
     if now not in choices or len(choices) < 2:
         return ""
     place = choices.index(now)
@@ -204,16 +229,26 @@ def usual_usd(job_id: str, chosen: str = "") -> float:
     return 0.0
 
 
+def amount(usd: float) -> str:
+    """'$0.08', or in cents when it is less than one: '0.34¢'"""
+    if usd >= 0.01:
+        return f"${usd:.2f}"
+    cents = usd * 100
+    return f"{cents:.2f}¢" if cents >= 0.01 else "under 0.01¢"
+
+
 def money(usd: float) -> str:
-    return "under 1 cent" if usd < 0.01 else f"about ${usd:.2f}"
+    text = amount(usd)
+    return text if text.startswith("under") else f"about {text}"
 
 
 def level_label(job_id: str, chosen: str = "") -> str:
-    """'Balanced · about $0.08 a talk'"""
+    """'GPT-6.2 Sol (balanced) · $0.08 a talk'"""
     chosen = chosen or level(job_id)
     if chosen == "pc":
         return "This PC · free"
-    return f"{LABELS[chosen]} · {money(usual_usd(job_id, chosen))} {job(job_id).unit}"
+    cost = amount(usual_usd(job_id, chosen))
+    return f"{LABELS[chosen]}{_NOTES.get(chosen, '')} · {cost} {job(job_id).unit}"
 
 
 def backup_label(job_id: str, chosen: str = "") -> str:

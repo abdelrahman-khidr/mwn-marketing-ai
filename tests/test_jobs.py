@@ -87,6 +87,23 @@ class ChoiceTests(Case):
                     self.assertIsNotNone(jobs.price(jobs.MODELS[name]))
                     self.assertGreater(jobs.usual_usd(item.id, name), 0)
 
+    def test_every_model_can_be_chosen_with_its_price(self):
+        for item in jobs.JOBS[1:]:
+            names = [jobs.MODELS[level] for level in item.levels if level != "pc"]
+            self.assertEqual(sorted(names), sorted(jobs.PRICES), item.id)  # each once
+            labels = [jobs.level_label(item.id, level) for level in item.levels]
+            self.assertEqual(len(set(labels)), len(labels))
+        self.assertEqual(jobs.level_label("clips", "gpt-5.4-mini"), "GPT-5.4 Mini · $0.04 a talk")
+        self.assertIn("GPT-6.2 Sol (balanced) · 0.34¢", jobs.level_label("posts", "balanced"))
+        jobs.set_level("posts", "gpt-5.6-luna")
+        self.assertEqual(jobs.model("posts"), "gpt-5.6-luna")
+        self.assertEqual(jobs.other_level("posts"), "balanced")
+        self.assertEqual(jobs.model("covers"), config.OPENAI_RESPONSE_MODEL)
+
+    def test_small_amounts(self):
+        self.assertEqual([jobs.amount(x) for x in (0.0834, 0.0034, 0.00001)], ["$0.08", "0.34¢", "under 0.01¢"])
+        self.assertEqual([jobs.money(x) for x in (0.0834, 0.00001)], ["about $0.08", "under 0.01¢"])
+
     def test_no_paid_backup_runs_by_itself(self):
         for item in jobs.JOBS:
             if item.backups:
