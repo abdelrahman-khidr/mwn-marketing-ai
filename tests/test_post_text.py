@@ -100,7 +100,14 @@ class PostTextTests(unittest.TestCase):
             self.assertEqual(user_context["transcript"], transcripts[index])
             self.assertEqual(user_context["clip_context"], contexts[index])
         self.assertNotEqual(generated[0], generated[1])
-        self.assertIn("addressed directly to", request.call_args_list[0].args[0][0]["content"])
+        instructions = request.call_args_list[0].args[0][0]["content"]
+        # Written like a person (2.11.5): these asked for the AI-sounding pattern.
+        for wanted in ("everyday words", "Make one point", "End on a statement", "never more than one"):
+            self.assertIn(wanted, instructions)
+        for gone in ("polished", "engaging opening", "apply together"):
+            self.assertNotIn(gone, instructions)
+        for kept in ("Never invent facts", "at most 700 characters", "Return 5-10 relevant"):
+            self.assertIn(kept, instructions)
         self.assertIn(
             "Never use the exact word speaker", request.call_args_list[0].args[0][0]["content"]
         )

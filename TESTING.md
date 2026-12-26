@@ -78,7 +78,7 @@ It also covers portable paths, project path rebasing, atomic manifest writes and
 
 1. On a new folder, run `Install.bat`: confirm it shows steps 1/7 to 7/7 with progress bars, ends with "Setup is complete" and opens the app. Close it and start it with `MWN.vbs`.
 2. Transcribe a public short YouTube video; confirm `.txt`, timestamped `.txt`, and `.srt` output.
-3. With `OPENAI_API_KEY` configured, create multiple clips; confirm the gallery opens with no covers or post text. Press **More**, then **Write post text with ChatGPT**, on two clips and confirm each gets a distinct caption and 5–10 relevant hashtags, saved in the project manifest. Press **Prepare post** on another and confirm it gets a cover and post text.
+3. With `OPENAI_API_KEY` configured, create multiple clips; confirm the gallery opens with no covers or post text. Press **More**, then **Write post text with ChatGPT**, on two clips and confirm each gets a distinct caption and 5–10 relevant hashtags, saved in the project manifest. Read them aloud: each should make one point from its clip, and not go from a question to "Let's…" to another question. Press **Prepare post** on another and confirm it gets a cover and post text.
 4. In a saved project, regenerate post text for multiple clips; confirm each gets a distinct caption and 5–10 topic hashtags, then confirm the card's **Copy post text** button includes both.
 5. Edit post text (**More → Edit post text**), save it, reopen the project, and confirm the card preview and **Copy post text** contain the saved caption and hashtags.
 6. Reopen the saved project, edit a clip's captions and trim it in **Edit**. Under **More**, press **Show clip in folder** and confirm File Explorer selects the right file.
