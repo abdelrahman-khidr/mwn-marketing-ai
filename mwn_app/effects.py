@@ -33,13 +33,20 @@ def _tokens(text: str) -> list[str]:
 # How strong a line is
 # ---------------------------------------------------------------------------
 _STRONG = re.compile(
-    r"\b(?:why|how|what if|truth|remember|important|imagine|never|always|nobody|no one|"
+    r"\b(?:why|how (?:can|could|do|does|did|many|much)|what if|truth|remember|important|imagine|never|always|nobody|no one|"
     r"nothing|everything|everyone|must|need|stop|only|lesson|secret|problem|afraid|death|die|"
     r"love|heart|forgive|mercy|hope|regret|worst|best|greatest|change|life|jannah|paradise|"
     r"dreams?|sacred|defend(?:ing)?|unit(?:e|ed|y)|rights?|justice|injustice|oppress(?:ed|ion)?|"
     r"sacrifice|struggle|fear|trust|responsib(?:le|ility)|duty|future|generations?|dignity|"
     r"blessings?|grateful|gratitude|patience|sincer(?:e|ity)|promise|warning|danger(?:ous)?|"
     r"mistake|reality|real|matters?|purpose|legacy|courage|honor|reward|grave|judgment)\b",
+    re.IGNORECASE,
+)
+# People and things a listener can picture, instead of an idea (2.12.1).
+_CONCRETE = re.compile(
+    r"\b(?:child(?:ren)?|kids?|sons?|daughters?|parents?|mothers?|fathers?|mom|dad|wife|husband|"
+    r"famil(?:y|ies)|brothers?|sisters?|students?|teachers?|schools?|curriculums?|curricula|youth|"
+    r"neighbou?rs?|friends?|orphans?|homes?|house|money|jobs?|hospitals?|masjids?|mosques?)\b",
     re.IGNORECASE,
 )
 _FILLER = re.compile(
@@ -55,6 +62,7 @@ def line_strength(text: str) -> float:
         return 0.0
     score = 2.0 if "?" in text else 0.6 if "!" in text else 0.0
     score += min(3.0, 1.0 * len(set(m.group(0).lower() for m in _STRONG.finditer(text))))
+    score += min(2.0, 1.0 * len(set(m.group(0).lower() for m in _CONCRETE.finditer(text))))
     if len(words) < 3:
         score -= 1.0
     return max(0.0, score - 0.8 * len(_FILLER.findall(text)))
@@ -74,6 +82,65 @@ _SMALL = frozenset(
     "they they're think this those to too up us very want was we we're were what when where which "
     "who will with would yes yeah you you're your".split()
 )
+
+
+# A phrase can begin with these, so the framing may change just before them.
+_PHRASE_START = frozenset(
+    "a an all and as at because but even every for from he her his how i i'm if in into is it it's "
+    "like my no not now on or our she so some that that's the their then there these they they're "
+    "this those to until we we're what when where which while who why with without you you're "
+    "your".split()
+)
+# Never after these: the phrase goes on ("the rights of / students").
+_PHRASE_GOES_ON = frozenset(
+    "a an and are as at be because been but by can could did do does every for from had has have "
+    "her his i if in into is my no not of on or our she so some than that the their these they "
+    "this those to very was we were what when where which who will with would you your".split()
+)
+LINE_SECONDS_LEAST = 2.5
+
+
+def between_phrases(before: str, after: str, strict: bool = True) -> bool:
+    """True when a change of framing between these two words splits no phrase (2.12.1).
+
+    Without ``strict`` only small words are kept with what follows them.
+    """
+    if str(before).rstrip().endswith((".", ",", "?", "!", ";", ":")):
+        return True
+    last, first = _tokens(before), _tokens(after)
+    if not last or not first:
+        return True
+    if last[-1].lower() in _PHRASE_GOES_ON:
+        return False
+    return not strict or first[0].lower() in _PHRASE_START
+
+
+def spoken_lines(units, words) -> list[dict[str, Any]]:
+    """The units as short lines, so a long sentence has its strength where it is said."""
+    lines = []
+    for unit in units:
+        start, end = float(unit["start"]), float(unit["end"])
+        said = [word for word in words if start - 0.05 <= (word["start"] + word["end"]) / 2 <= end + 0.05]
+        cuts = [0]
+        for number in range(1, len(said)):
+            long_enough = (
+                said[number]["start"] - said[cuts[-1]]["start"] >= LINE_SECONDS_LEAST
+                and end - said[number]["start"] >= LINE_SECONDS_LEAST
+            )
+            if long_enough and between_phrases(said[number - 1]["text"], said[number]["text"]):
+                cuts.append(number)
+        if len(cuts) == 1:
+            lines.append({"start": start, "end": end, "text": str(unit["text"])})
+            continue
+        for first, last in zip(cuts, [*cuts[1:], len(said)]):
+            lines.append(
+                {
+                    "start": start if first == 0 else said[first]["start"],
+                    "end": end if last == len(said) else said[last]["start"],
+                    "text": " ".join(str(word["text"]).strip() for word in said[first:last]),
+                }
+            )
+    return lines
 
 
 def line_strengths(texts: list[str]) -> list[float]:
@@ -272,7 +339,7 @@ def sentence_breaks(units: list[dict[str, Any]], parts) -> list[tuple[float, flo
         complete = (
             before.get("ends_cleanly")
             or after.get("starts_cleanly")
-            or (text.endswith((".", "?", "!")) and not text.endswith(".."))
+            or text.endswith((".", "?", "!", "…"))  # also where the speaker trails off
         )
         if not complete or _arabic(text) or _arabic(str(after["text"])):
             continue
@@ -352,14 +419,15 @@ def arabic_passages(words: list[dict[str, Any]], units) -> list[tuple[float, flo
     return [(a - ARABIC_MARGIN, b + ARABIC_MARGIN) for a, b in passages]
 
 
-def spoken_pauses(words: list[dict[str, Any]], units, parts) -> list[tuple[float, float]]:
-    """``(end of a word, start of the next)`` everywhere away from Arabic."""
+def spoken_pauses(words, units, parts, strict: bool = True) -> list[tuple[float, float]]:
+    """``(end of a word, start of the next)`` between phrases, away from Arabic."""
     arabic = arabic_passages(words, units)
     pauses = []
     for before, after in zip(words, words[1:]):
         end = float(before["end"])
         start = max(end, float(after["start"]))
         inside = any(part["start"] + 1 < end and start < part["end"] - 1 for part in parts)
+        inside = inside and between_phrases(before["text"], after["text"], strict)
         if inside and not any(a < start and end < b for a, b in arabic):
             pauses.append((end, start))
     return pauses
@@ -374,6 +442,7 @@ def cut_moments(ffmpeg, video, units, words, parts) -> tuple[list[float], set[fl
     """
     moments, inside, offset = set(), set(), 0.0
     breaks, pauses = sentence_breaks(units, parts), spoken_pauses(words, units, parts)
+    others = spoken_pauses(words, units, parts, strict=False)
     for part in parts:
         try:
             levels = _levels(ffmpeg, video, part)
@@ -388,6 +457,8 @@ def cut_moments(ffmpeg, video, units, words, parts) -> tuple[list[float], set[fl
             (breaks, 0.12, DIP_SECONDS, DIP_BELOW_MEAN_DB, 1.0, FAINT_AFTER_SECONDS),
             (pauses, 0.06, FAINT_SECONDS, FAINT_BELOW_MEAN_DB, 1.0, FAINT_AFTER_SECONDS),
             (pauses, 0.06, DIP_SECONDS, FAINT_BELOW_MEAN_DB, 2.0, LONGEST_SECONDS),
+            (others, 0.12, PAUSE_SECONDS, QUIET_BELOW_MEAN_DB, 2.0, LONGEST_SECONDS),
+            (others, 0.06, DIP_SECONDS, FAINT_BELOW_MEAN_DB, 2.0, LONGEST_SECONDS),
         ):
             for end, start in places:
                 if levels is None or not part["start"] + 1 < end or not start < part["end"] - 1:
@@ -409,7 +480,7 @@ def cut_moments(ffmpeg, video, units, words, parts) -> tuple[list[float], set[fl
                         continue
                 if all(abs(moment - other) > apart for other in moments):
                     moments.add(moment)
-                    if places is pauses:
+                    if places is not breaks:
                         inside.add(moment)
         offset += length
     return sorted(moments), inside

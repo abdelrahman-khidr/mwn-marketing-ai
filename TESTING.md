@@ -46,8 +46,9 @@ The suite (496 tests) takes about a minute and covers:
   - no ALL CAPS on new clips;
   - Arabic lines at the same size;
   - long cues never shrunk by the fallback renderer;
+- trims that keep whole words, and captions without the words that were cut (2.12.1, `tests/test_nasheeds_and_cuts.py`);
 - the pace of new clips (2.11.0, `tests/test_pacing.py`): which pauses are shortened and which stay, the ending, which lines may open a clip, captions of a clip whose opening line is heard twice, trims of it, and a clip that is still made when one of these steps fails;
-- the zooms on key lines (2.10.0, `tests/test_effects.py`): only in real pauses and at joins, 3 to 7 seconds where pauses allow, on repeated phrases and turns, the speaker centred again at every change (2.12.0), not beside Arabic, the whole face inside, a smaller step where the full one does not fit, less or none for a soft source, never on top of the join zoom; and no zooms on older clips after saving again;
+- the zooms on key lines (2.10.0, `tests/test_effects.py`): only in real pauses and at joins, 3 to 7 seconds where pauses allow, on repeated phrases and turns, the speaker centred again at every change (2.12.0), no cut inside a short phrase (2.12.1), not beside Arabic, the whole face inside, a smaller step where the full one does not fit, less or none for a soft source, never on top of the join zoom; and no zooms on older clips after saving again;
 - the clip end buffer (`tests/test_end_buffer.py`, real "Humanity #2" endings): up to 3 s after the last word, stopping where the audio shows the speaker resuming, falling back to the next word's start, the full buffer at the end of a talk, and the last caption held over the buffer;
 - story clips (`tests/test_story_clips.py`, 59 tests, examples from "Stories of the Prophet #8" and "Humanity #2"):
   - the compact talk text: `ID text` lines with 15 s time markers, punctuation-only units left out, and the same system text for every talk;

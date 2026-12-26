@@ -1918,10 +1918,30 @@ def trim_caption_srt(srt_text, trim_start, trim_end):
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
-def cut_caption_srt(srt_text, ranges):
+def _words_left(text, start, end, left, right, words):
+    """The words of a caption from ``start`` to ``end`` that are said in ``left``-``right``.
+
+    ``words`` are the talk's words in clip seconds. When the caption was
+    rewritten and does not have as many, its words share its time by length.
+    """
+    written = text.split()
+    said = [word for word in words if start - 0.02 <= (word["start"] + word["end"]) / 2 <= end + 0.02]
+    if len(said) == len(written):
+        middles = [(word["start"] + word["end"]) / 2 for word in said]
+    else:
+        lengths = [len(word) + 1 for word in written]
+        middles = [
+            start + (end - start) * (sum(lengths[:number]) + length / 2) / sum(lengths)
+            for number, length in enumerate(lengths)
+        ]
+    return " ".join(word for word, middle in zip(written, middles) if left <= middle <= right)
+
+
+def cut_caption_srt(srt_text, ranges, words=()):
     """The captions of the kept ``ranges``, moved onto the shorter timeline (2.9.57).
 
-    A caption with a cut inside it stays one caption over what is left of it.
+    A caption with a cut inside it stays one caption over what is left of it,
+    without the words that were cut out (2.12.1).
     """
     entries, offset = [], 0.0
     for left, right in ranges:
@@ -1933,9 +1953,15 @@ def cut_caption_srt(srt_text, ranges):
             start, end = max(left, _seconds(timing, "s")), min(right, _seconds(timing, "e"))
             if not text or end - start <= 0.01:
                 continue
+            whole = _seconds(timing, "s"), _seconds(timing, "e")
+            if start > whole[0] or end < whole[1]:
+                text = _words_left(text, *whole, start, end, words)
+                if not text:
+                    continue
             start, end = start - left + offset, end - left + offset
             if entries and entries[-1]["cue"] == match.start() and start - entries[-1]["end"] < 0.05:
                 entries[-1]["end"] = end
+                entries[-1]["text"] += " " + text
             else:
                 entries.append({"cue": match.start(), "start": start, "end": end, "text": text})
         offset += right - left
@@ -2713,6 +2739,69 @@ def trimmed_clip(clip, left, right):
     return updated
 
 
+def words_on_clip(clip):
+    """The words of the talk in the clip's own seconds, from the project's files."""
+    if not clip.get("source_video"):
+        return []
+    parts = clip_timeline(clip)
+    return cues_on_timeline(saved_speech(clip["source_video"], clip)["words"], parts)
+
+
+# A trim is moved to the quietest place this close to the edge of a word.
+WORD_EDGE_SECONDS = 0.08
+
+
+def whole_word_ranges(clip, ranges, words):
+    """``ranges`` without edges inside a word (2.12.1).
+
+    An edge in a word moves to that word's nearer end, and from there to the
+    quietest place close by. The clip's own start and end stay.
+    """
+    duration = clip_output_duration(clip)
+    parts = clip_timeline(clip)
+
+    def quietest(moment):
+        """``moment`` moved a little, to where the sound is lowest."""
+        passed = 0.0
+        for part in parts:
+            length = part["end"] - part["start"]
+            if passed <= moment < passed + length:
+                place = part["start"] + moment - passed
+                near = {
+                    "start": max(part["start"], place - WORD_EDGE_SECONDS),
+                    "end": min(part["end"], place + WORD_EDGE_SECONDS),
+                }
+                try:
+                    from imageio_ffmpeg import get_ffmpeg_exe
+
+                    levels = effects._levels(get_ffmpeg_exe(), clip["source_video"], near)
+                except (OSError, subprocess.SubprocessError, ImportError):
+                    return moment
+                if levels is None:
+                    return moment
+                return near["start"] + (int(levels.argmin()) + 0.5) * 0.02 - part["start"] + passed
+            passed += length
+        return moment
+
+    def edge(moment):
+        if moment < 0.05 or moment > duration - 0.05:
+            return moment
+        for word in words:
+            if word["start"] + 0.02 < moment < word["end"] - 0.02:
+                nearer = min((word["start"], word["end"]), key=lambda end: abs(end - moment))
+                return round(min(duration, max(0.0, quietest(nearer))), 3)
+        return moment
+
+    moved, before = [], 0.0
+    for left, right in ranges:
+        new = max(before, edge(left)), edge(right)
+        # A part that would be gone stays as it was chosen.
+        new = new if new[1] - new[0] > 0.1 else (left, right)
+        moved.append(new)
+        before = new[1]
+    return moved
+
+
 def cut_clip(clip, ranges):
     """A copy of ``clip`` that plays only ``ranges`` (its own seconds, in order).
 
@@ -2945,8 +3034,9 @@ def _plan_zooms(ffmpeg, source, window, parts):
         faces, closer, normal = _faces_on_clip(window, parts), [], []
         units, words = window.get("units") or [], window.get("words") or []
         if level > 1.0:
-            values = effects.line_strengths([str(unit["text"]) for unit in units])
-            lines = [{**unit, "strength": value} for unit, value in zip(units, values)]
+            spoken = effects.spoken_lines(units, words)
+            values = effects.line_strengths([line["text"] for line in spoken])
+            lines = [{**line, "strength": value} for line, value in zip(spoken, values)]
             said = [
                 (line["start"], line["end"], line["strength"])
                 for line in cues_on_timeline(lines, parts)

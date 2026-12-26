@@ -140,6 +140,34 @@ class ZoomTimingTests(unittest.TestCase):
         moments, _inside = self.cut_moments(self.WORDS, silences)
         self.assertFalse([moment for moment in moments if 11 < moment < 12])
 
+    def test_no_cut_inside_a_short_phrase(self):
+        for before, after, strict, fits in (
+            ("rights of", "students", False, False), ("the", "rights", False, False),
+            ("political", "representation", True, False), ("political", "representation", False, True),
+            ("parents", "and", True, True), ("agree upon,", "topics", True, True),
+        ):  # fmt: skip
+            self.assertIs(effects.between_phrases(before, after, strict), fits, (before, after))
+
+    def test_people_and_places_are_stronger_than_ideas(self):
+        concrete = "the schools and the rights of parents and students"
+        idea = "how we are seen and the laws that exist in terms of"
+        self.assertGreater(effects.line_strength(concrete), effects.line_strength(idea))
+        self.assertEqual(effects.line_strength(idea), 0)
+
+    def test_a_long_sentence_is_strong_only_where_the_strong_words_are(self):
+        said = "it is something that we would like and then the rights of parents and students in schools"
+        words = [
+            {"start": n * 0.5, "end": n * 0.5 + 0.45, "text": word} for n, word in enumerate(said.split())
+        ]
+        lines = effects.spoken_lines([unit(0, 8.5, said)], words)
+        self.assertGreater(len(lines), 1)
+        self.assertEqual(" ".join(line["text"] for line in lines), said)
+        self.assertEqual((lines[0]["start"], lines[-1]["end"]), (0, 8.5))
+        values = effects.line_strengths([line["text"] for line in lines])
+        self.assertGreater(values[-1], values[0])
+        # Without word times the sentence stays whole.
+        self.assertEqual([s["text"] for s in effects.spoken_lines([unit(0, 8.5, said)], [])], [said])
+
     def test_repeated_phrases_and_turns_are_strong(self):
         said = [
             "and we defend our own", "and we defend the lands", "and we defend what is sacred",

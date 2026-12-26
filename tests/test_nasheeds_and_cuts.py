@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from mwn_app import audio_mix, cuts, nasheeds, settings, setup_nasheeds, srt_edit
+from mwn_app import audio_mix, clip_engine, cuts, nasheeds, settings, setup_nasheeds, srt_edit
 from mwn_app.clip_engine import cut_caption_srt, cut_clip, trim_rendered_clip
 
 RATE = 44_100
@@ -112,6 +112,36 @@ class CutCaptionsAndClipTests(unittest.TestCase):
         cues = srt_edit.parse_cues(cut_caption_srt(self.SRT, [(0, 1), (2, 3.5)]))
         self.assertEqual(len(cues), 1)
         self.assertAlmostEqual(cues[0]["end"], 2.0)
+
+    def test_a_caption_loses_the_words_that_were_cut(self):
+        srt = "1\n00:00:00,000 --> 00:00:03,000\nso if we do want to\n"
+        words = [
+            {"start": a, "end": b, "text": text}
+            for a, b, text in (
+                (0, 0.4, "so"), (0.4, 0.6, "if"), (0.6, 0.8, "we"),
+                (0.8, 1.2, "do"), (1.2, 2, "want"), (2, 3, "to"),
+            )
+        ]  # fmt: skip
+        self.assertEqual(srt_edit.parse_cues(cut_caption_srt(srt, [(1.2, 9)], words))[0]["text"], "want to")
+        # A cut inside: one caption with the words on both sides.
+        cues = srt_edit.parse_cues(cut_caption_srt(srt, [(0, 0.6), (1.2, 9)], words))
+        self.assertEqual([cue["text"] for cue in cues], ["so if want to"])
+        # A rewritten caption shares its time by the length of its words.
+        self.assertEqual(
+            srt_edit.parse_cues(cut_caption_srt(srt, [(1.5, 9)]))[0]["text"], "do want to"
+        )
+
+    def test_a_trim_never_leaves_half_a_word(self):
+        clip = {"start": 100.0, "end": 110.0, "duration": 10.0}
+        words = [{"start": 2.0, "end": 2.6, "text": "want"}, {"start": 8.0, "end": 8.6, "text": "this"}]
+        with patch.object(clip_engine.effects, "_levels", return_value=None):
+            moved = clip_engine.whole_word_ranges({**clip, "source_video": "x"}, [(2.1, 8.5)], words)
+            self.assertEqual(moved, [(2.0, 8.6)])
+            moved = clip_engine.whole_word_ranges({**clip, "source_video": "x"}, [(2.5, 8.1)], words)
+            self.assertEqual(moved, [(2.6, 8.0)])
+        # Between words, and without word times, the trim stays as chosen.
+        self.assertEqual(clip_engine.whole_word_ranges(clip, [(1.0, 7.0)], words), [(1.0, 7.0)])
+        self.assertEqual(clip_engine.whole_word_ranges(clip, [(2.1, 8.5)], []), [(2.1, 8.5)])
 
     def test_a_cut_clip_becomes_a_stitched_clip(self):
         clip = {"start": 100.0, "end": 120.0, "duration": 20.0}

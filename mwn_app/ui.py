@@ -3638,10 +3638,15 @@ def _run_window(restore=None):
                             has_zooms,
                             rerender_clip,
                             trim_rendered_clip,
+                            whole_word_ranges,
+                            words_on_clip,
                         )
 
                         duration = float(request.get("duration") or 0.0)
                         ranges = cuts.clean_ranges(request.get("ranges"), duration)
+                        # A trim or cut never leaves half a word (2.12.1).
+                        words = words_on_clip(clip)
+                        ranges = whole_word_ranges(clip, ranges, words)
                         left, right = ranges[0][0], ranges[-1][1]
                         sound = audio_mix.normalized(request.get("sound"))
                         old_sound = audio_mix.normalized(clip.get("sound"))
@@ -3688,7 +3693,7 @@ def _run_window(restore=None):
                                 lambda f: progress(f, "Cutting the clip"),
                                 ranges=ranges,
                             )
-                            new_srt = cut_caption_srt(saved_srt, ranges)
+                            new_srt = cut_caption_srt(saved_srt, ranges, words)
                             srt_path.write_text(new_srt, encoding="utf-8")
                             message = "Cuts saved." if len(ranges) > 1 else "Trim saved."
                         else:
@@ -3698,7 +3703,7 @@ def _run_window(restore=None):
                             # the caption look (2.9.15).
                             updated = cut_clip(clip, ranges) if plan["trimmed"] else dict(clip)
                             if plan["trimmed"]:
-                                edited = cut_caption_srt(edited, ranges)
+                                edited = cut_caption_srt(edited, ranges, words)
                             updated["caption_review"] = []
                             # Switched on again, they are planned anew.
                             saved = {} if zooms != has_zooms(clip) else updated.get("zooms") or {}
