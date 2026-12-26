@@ -20,6 +20,8 @@ from typing import Any
 from .spoken_language import has_arabic_script, is_transliteration_candidate
 
 VIDEO_HEIGHT = 1920
+# Saved with a clip's zooms. 2 (2.12.0): the speaker is centred at every change.
+PLAN = 2
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -33,7 +35,11 @@ def _tokens(text: str) -> list[str]:
 _STRONG = re.compile(
     r"\b(?:why|how|what if|truth|remember|important|imagine|never|always|nobody|no one|"
     r"nothing|everything|everyone|must|need|stop|only|lesson|secret|problem|afraid|death|die|"
-    r"love|heart|forgive|mercy|hope|regret|worst|best|greatest|change|life|jannah|paradise)\b",
+    r"love|heart|forgive|mercy|hope|regret|worst|best|greatest|change|life|jannah|paradise|"
+    r"dreams?|sacred|defend(?:ing)?|unit(?:e|ed|y)|rights?|justice|injustice|oppress(?:ed|ion)?|"
+    r"sacrifice|struggle|fear|trust|responsib(?:le|ility)|duty|future|generations?|dignity|"
+    r"blessings?|grateful|gratitude|patience|sincer(?:e|ity)|promise|warning|danger(?:ous)?|"
+    r"mistake|reality|real|matters?|purpose|legacy|courage|honor|reward|grave|judgment)\b",
     re.IGNORECASE,
 )
 _FILLER = re.compile(
@@ -54,10 +60,49 @@ def line_strength(text: str) -> float:
     return max(0.0, score - 0.8 * len(_FILLER.findall(text)))
 
 
+# The speaker turns to the point: "but the problem with this topic is ...".
+_TURN = re.compile(
+    r"(?:^|[.?!,;]\s*|\b(?:and|so)\s+)(?:but|however|instead)\b"
+    r"|\b(?:the (?:problem|question|point|truth|reality|key|issue) (?:is|with|here)|that's why|"
+    r"this is why|what (?:matters|this means))\b",
+    re.IGNORECASE,
+)
+_SMALL = frozenset(
+    "a an and are as at be been but by can could did do does for from get go going gonna got had has "
+    "have he her him his how i i'm if in into is it it's its just know like me mean my no not now of "
+    "on one or our out say said see she so some than that that's the their them then there these "
+    "they they're think this those to too up us very want was we we're were what when where which "
+    "who will with would yes yeah you you're your".split()
+)
+
+
+def line_strengths(texts: list[str]) -> list[float]:
+    """The strength of each line, knowing the lines around it (2.12.0).
+
+    Added to ``line_strength``: a turn ("but the problem ..."), and a phrase
+    said three times or more close together ("we defend ... we defend ...").
+    """
+    spoken = [[word.lower() for word in _tokens(text)] for text in texts]
+    phrases = [
+        [pair for pair in zip(words, words[1:]) if any(word not in _SMALL for word in pair)]
+        for words in spoken
+    ]
+    result = []
+    for number, text in enumerate(texts):
+        score = line_strength(text)
+        if spoken[number] and not has_arabic_script(text):
+            score += 1.0 * bool(_TURN.search(text))
+            near = [pair for line in phrases[max(0, number - 2) : number + 3] for pair in line]
+            score += 1.5 * any(near.count(pair) >= 3 for pair in set(phrases[number]))
+        result.append(score)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Where the speaker's face is
 # ---------------------------------------------------------------------------
-FACE_SAMPLE_SECONDS = 2.0
+FACE_SAMPLE_SECONDS = 0.5
+HEAD_BEHIND = 0.4  # face widths, seen fully from the side
 
 
 def head_top(face: dict[str, float]) -> float:
@@ -71,33 +116,20 @@ def chin(face: dict[str, float]) -> float:
 
 
 def track_faces(ffmpeg, video, parts, progress_cb=None) -> list[dict[str, float]]:
-    """The speaker's face every two seconds, as shares of the source picture.
+    """The speaker's face twice a second, as shares of the source picture.
 
-    ``[{"t", "x", "top", "bottom", "width"}]`` with ``t`` in source seconds. A
-    box far from where the face usually is (a listener, a cushion) is left out.
+    ``[{"t", "x", "top", "bottom", "width"}]`` with ``t`` in source seconds and
+    ``x`` the middle of the whole head: from the side, the back of the head and
+    the turban are behind the face. A box far from where the face usually is (a
+    listener, a cushion) is left out.
     """
     try:
         import cv2
         import numpy as np
 
-        from .cover_generator import _agreed_face, _tilted_face_boxes
-
-        cascade = str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
+        from . import face_look
     except Exception:
         return []
-
-    def look(moment_and_picture):
-        """``(moment, sure box, possible boxes, picture size)``"""
-        moment, picture = moment_and_picture
-        gray = cv2.imdecode(np.frombuffer(picture, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
-        if gray is None:
-            return moment, None, [], (1, 1)
-        # One detector per picture: they cannot be shared between threads.
-        boxes = cv2.CascadeClassifier(cascade).detectMultiScale(gray, 1.1, 6, minSize=(36, 36))
-        if len(boxes) == 1:
-            return moment, tuple(boxes[0]), [], gray.shape
-        others = _tilted_face_boxes(gray)
-        return moment, _agreed_face(others), [box[1:] for box in others], gray.shape
 
     def read(part):
         length = part["end"] - part["start"]
@@ -118,35 +150,43 @@ def track_faces(ffmpeg, video, parts, progress_cb=None) -> list[dict[str, float]
         ]
 
     def as_face(moment, box, shape):
-        x, y, w, h = (float(value) for value in box)
-        high, wide = shape
+        high, wide = shape[:2]
+        x, y, w, h = (float(value) for value in box[:4])
+        left, right, nose = float(box[4]), float(box[6]), float(box[8])
+        turned = (nose - (left + right) / 2) / max(1.0, abs(right - left))
+        # The box in the measures of the finder used before 2.12.0, which the
+        # rules for the head, the chin and the captions were made with.
+        width = 0.93 * h
+        middle = x + w / 2 - HEAD_BEHIND * width * max(-1.0, min(1.0, turned))
         return {
             "t": moment,
-            "x": round((x + w / 2) / wide, 4),
-            "top": round(y / high, 4),
-            "bottom": round((y + h) / high, 4),
-            "width": round(w / wide, 4),
+            "x": round(middle / wide, 4),
+            "top": round((y + 0.05 * h) / high, 4),
+            "bottom": round((y + 0.98 * h) / high, 4),
+            "width": round(width / wide, 4),
         }
 
-    pictures = [picture for part in parts for picture in read(part)]
-    faces, unsure = [], []
-    with ThreadPoolExecutor(3) as pool:
-        for number, (moment, box, others, shape) in enumerate(pool.map(look, pictures), 1):
-            if box is not None:
-                faces.append(as_face(moment, box, shape))
-            elif others:
-                unsure.append([as_face(moment, other, shape) for other in others])
-            if progress_cb:
-                progress_cb(number / len(pictures))
-    faces = without_strays(faces)
-    if len(faces) >= 3:
-        # A face turned aside is often seen by one detector only. That is
-        # enough where it has the size and height the face has all the time.
-        for choices in unsure:
-            likely = without_strays([*faces, *choices], usual=faces)[len(faces) :]
-            if likely:
-                faces.append(min(likely, key=lambda face: abs(face["x"] - faces[0]["x"])))
-    return sorted(faces, key=lambda face: face["t"])
+    faces = []
+    for done, part in enumerate(parts, 1):
+        for moment, data in read(part):
+            picture = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if picture is None:
+                continue
+            try:
+                found = face_look.find(picture)
+            except Exception as exc:
+                print(f"[effects] The speaker's face could not be looked for: {exc}")
+                return []
+            faces.append([as_face(moment, box, picture.shape) for box in found])
+        if progress_cb:
+            progress_cb(done / len(parts))
+    # The biggest face says where the speaker usually is; then the one there.
+    usual = without_strays([max(some, key=lambda f: f["width"]) for some in faces if some])
+    if not usual:
+        return []
+    x = sorted(face["x"] for face in usual)[len(usual) // 2]
+    near = [without_strays(some, usual=usual) for some in faces if some]
+    return [min(some, key=lambda face: abs(face["x"] - x)) for some in near if some]
 
 
 def without_strays(faces: list[dict[str, float]], usual=None) -> list[dict[str, float]]:
@@ -177,14 +217,20 @@ ZOOM_LEAST = 1.08  # a smaller step is hardly seen
 # The closer framing enlarges the source at most this much. A 1080p video is
 # already enlarged 1.78 times for a 9:16 clip and 2.04 times when zoomed.
 MAX_ENLARGEMENT = 2.05
-HOLD_SECONDS = (4.0, 7.0)  # each framing is held this long where pauses allow
-SHORTENED_HOLD_SECONDS = 3.0
+HOLD_SECONDS = (3.0, 5.5)  # each framing is held this long where pauses allow
+SHORTENED_HOLD_SECONDS = 2.5
 QUIET_BELOW_MEAN_DB = 12.0
 QUIET_SECONDS = 0.12  # between two sentences
 PAUSE_SECONDS = 0.2  # inside a sentence
 # In an echoing hall the sound between two words never gets that quiet. This is
-# used only where nothing better was found for longer than HOLD_SECONDS.
+# used only where nothing better was found for longer than FAINT_AFTER_SECONDS.
+# Only the picture changes there, so no sound can be cut off.
 FAINT_BELOW_MEAN_DB, FAINT_SECONDS = 8.0, 0.1
+# At the end of a sentence a short dip is enough, and between two words where
+# the framing would otherwise be held longer than LONGEST_SECONDS.
+DIP_BELOW_MEAN_DB, DIP_SECONDS = 5.0, 0.06
+FAINT_AFTER_SECONDS = 5.0
+LONGEST_SECONDS = 7.0
 ARABIC_MARGIN = 1.0
 
 
@@ -334,12 +380,15 @@ def cut_moments(ffmpeg, video, units, words, parts) -> tuple[list[float], set[fl
         except (OSError, subprocess.SubprocessError):
             levels = None
         length = part["end"] - part["start"]
-        for places, reach, shortest, below, apart in (
-            (breaks, 0.3, QUIET_SECONDS, QUIET_BELOW_MEAN_DB, 0.0),
-            (pauses, 0.12, PAUSE_SECONDS, QUIET_BELOW_MEAN_DB, 0.5),
-            (pauses, 0.06, FAINT_SECONDS, FAINT_BELOW_MEAN_DB, 1.0),
+        # The last number: only in a stretch longer than this without others.
+        for places, reach, shortest, below, apart, longer in (
+            (breaks, 0.3, QUIET_SECONDS, QUIET_BELOW_MEAN_DB, 0.0, 0.0),
+            (pauses, 0.12, PAUSE_SECONDS, QUIET_BELOW_MEAN_DB, 0.5, 0.0),
+            (breaks, 0.2, FAINT_SECONDS, FAINT_BELOW_MEAN_DB, 1.0, FAINT_AFTER_SECONDS),
+            (breaks, 0.12, DIP_SECONDS, DIP_BELOW_MEAN_DB, 1.0, FAINT_AFTER_SECONDS),
+            (pauses, 0.06, FAINT_SECONDS, FAINT_BELOW_MEAN_DB, 1.0, FAINT_AFTER_SECONDS),
+            (pauses, 0.06, DIP_SECONDS, FAINT_BELOW_MEAN_DB, 2.0, LONGEST_SECONDS),
         ):
-            known = sorted({offset, offset + length, *moments})
             for end, start in places:
                 if levels is None or not part["start"] + 1 < end or not start < part["end"] - 1:
                     continue
@@ -349,17 +398,19 @@ def cut_moments(ffmpeg, video, units, words, parts) -> tuple[list[float], set[fl
                 if moment is None:
                     continue
                 moment = round(offset + moment, 3)
-                if places is breaks:
+                if places is breaks and not apart:
                     moments.add(moment)
                     continue
-                if apart == 1.0:  # the faint ones: only in a long stretch without others
+                if longer:
+                    known = sorted({offset, offset + length, *moments})
                     before = max((k for k in known if k <= moment), default=offset)
                     after = min((k for k in known if k > moment), default=offset + length)
-                    if after - before <= HOLD_SECONDS[1]:
+                    if after - before <= longer:
                         continue
                 if all(abs(moment - other) > apart for other in moments):
                     moments.add(moment)
-                    inside.add(moment)
+                    if places is pauses:
+                        inside.add(moment)
         offset += length
     return sorted(moments), inside
 
@@ -370,13 +421,49 @@ LOWEST_CHIN = 0.74  # one line of captions still fits below it
 ZOOM_STEPS = ((1.15, 0.72), (1.12, 0.72), (1.10, 0.66), (1.08, 0.62), (1.08, 0.54))
 # The larger steps need the face seen this often: a speaker who turns or leans
 # away while no detector sees it could leave the closer picture.
-FACE_UNSEEN_SECONDS = 4.1
+FACE_UNSEEN_SECONDS = 2.1
 
 
 def seen_throughout(faces: list[dict[str, float]], start: float, end: float) -> bool:
     """True when the face was found all through ``start``-``end`` (by ``"start"``)."""
     times = [start, *(face["start"] for face in faces if start <= face["start"] <= end), end]
     return all(b - a <= FACE_UNSEEN_SECONDS for a, b in zip(times, times[1:]))
+
+
+HALF_CROP = 1080 / 1920 * 9 / 16 / 2  # half the normal 9:16 crop, share of a 16:9 width
+
+
+def middle_of(faces) -> float:
+    places = sorted(face["x"] for face in faces)
+    return places[len(places) // 2]
+
+
+def normal_centre(faces, start: float, end: float, speaker_x: float) -> float:
+    """The middle of the normal 9:16 crop for ``start``-``end`` (2.12.0)."""
+    near = [face for face in faces if start - 0.3 <= face["start"] <= end + 0.3]
+    if len(near) < 2:
+        return speaker_x
+    x = middle_of(near)
+    left = min(face["x"] - 0.72 * face["width"] for face in near)
+    right = max(face["x"] + 0.72 * face["width"] for face in near)
+    if right - left <= 2 * HALF_CROP:
+        x = max(right - HALF_CROP, min(left + HALF_CROP, x))
+    return round(min(1 - HALF_CROP, max(HALF_CROP, x)), 5)
+
+
+def normal_stretches(closer, joins, duration: float, faces, speaker_x: float):
+    """``[{"start", "end", "x"}]``: the normal framing between the closer ones.
+
+    Its middle changes only where the framing changes anyway, or at a join.
+    """
+    found, place = [], 0.0
+    for item in [*closer, {"start": duration, "end": duration}]:
+        edges = [place, *(join for join in joins if place < join < item["start"]), item["start"]]
+        for a, b in zip(edges, edges[1:]):
+            if b - a > 0.002:
+                found.append({"start": a, "end": b, "x": normal_centre(faces, a, b, speaker_x)})
+        place = item["end"]
+    return found
 
 
 def closer_framing(
@@ -389,10 +476,12 @@ def closer_framing(
     """
     if not faces:
         return None
-    half = 1080 / 1920 * 9 / 16 / 2 / level  # half the crop, share of a 16:9 width
+    half = HALF_CROP / level
     left = min(face["x"] - room * face["width"] for face in faces)
     right = max(face["x"] + room * face["width"] for face in faces)
-    x = min(1 - half, max(half, (left + right) / 2))
+    # Centred on where the head is most of the time, with every place in it.
+    x = max(right - half, min(left + half, middle_of(faces)))
+    x = min(1 - half, max(half, x))
     if left < x - half or right > x + half:
         return None
     lowest = max(chin(face) for face in faces)
@@ -421,11 +510,20 @@ def best_framing(faces, start: float, end: float, most: float, speaker_x: float)
     if not faces:
         level = steps[-1][0]
         return {"x": round(speaker_x, 5), "y": 0.02, "chin": 0.0, "level": level}
-    near = [face for face in faces if start - 1 <= face["start"] <= end + 1]
+    near = [face for face in faces if start - 0.3 <= face["start"] <= end + 0.3]
     if not seen_throughout(faces, start, end):
         around = [face for face in faces if start - 6 <= face["start"] <= end + 6]
         steps, near = steps[-2:], around or faces
     return next((crop for step in steps if (crop := closer_framing(near, *step))), None)
+
+
+# How much the meaning counts against the rhythm (2.12.0; it was 1.0).
+STRENGTH_WEIGHT = 2.0
+OPENS_CLOSER_COST = 0.5
+VISIBLE_JUMP_COST = 2.5  # a shortened pause that no change hides
+OVERLONG_COST = 2.0  # each second longer than LONGEST_SECONDS
+LINE_SECONDS = 4.0  # a line this long counts fully, a shorter one for less
+MOST_SHARE = 1.5
 
 
 def plan_zooms(
@@ -439,7 +537,8 @@ def plan_zooms(
 ) -> list[dict[str, float]]:
     """The closer stretches of a clip: ``[{"start", "end", "x", "y", "chin"}]``.
 
-    The clip opens in the normal framing and changes at every chosen moment.
+    The framing changes at every chosen moment. The clip opens in the normal
+    one, unless the closer one suits its first line clearly better.
     ``joins`` are always changes, which hides the jump. ``strength(a, b)`` is
     how strong the words between two moments are and ``framing(a, b)`` the crop
     for them (``None``: no closer framing there). ``inside`` are the moments
@@ -463,7 +562,8 @@ def plan_zooms(
     average = strength(0.0, duration)
     # best[point][closer] = (cost, earlier point): the stretch before the point.
     best: list[dict[bool, tuple[float, int]]] = [{} for _ in points]
-    best[0] = {True: (0.0, -1)}  # as if a closer stretch ended here
+    # As if the other framing ended here.
+    best[0] = {True: (0.0, -1), False: (OPENS_CLOSER_COST, -1)}
     crops: dict[tuple[int, int], dict[str, float] | None] = {}
     for last in range(1, len(points)):
         for first in range(last - 1, -1, -1):
@@ -477,12 +577,14 @@ def plan_zooms(
                 if (not closer) not in best[first]:
                     continue
                 cost = best[first][not closer][0] + 0.6 * max(0.0, length - longest)
-                cost += 0.4 * (b in inside) + 0.7 * jumps
+                cost += OVERLONG_COST * max(0.0, length - LONGEST_SECONDS)
+                cost += 0.4 * (b in inside) + VISIBLE_JUMP_COST * jumps
                 if closer:
                     crops[first, last] = framing(a, b)
                     if crops[first, last] is None:
                         cost += 3.0
-                    cost -= 1.0 * (strength(a, b) - average)
+                    share = min(MOST_SHARE, length / LINE_SECONDS)
+                    cost -= STRENGTH_WEIGHT * share * (strength(a, b) - average)
                 if closer not in best[last] or cost < best[last][closer][0]:
                     best[last][closer] = (cost, first)
             if a in fixed:
@@ -526,25 +628,29 @@ def zoom_filters(
     level: float,
     stretches,
     part: int = 0,
+    centres=(),
 ) -> list[str]:
     """``filter_complex`` lines: the normal 9:16 crop, and the closer ones over it.
 
     ``stretches`` are in the seconds of ``source``: a whole clip, or one
     ``part`` of a stitched clip. Nothing is cut or joined here, so sound and
-    picture cannot drift apart.
+    picture cannot drift apart. ``centres`` (``normal_stretches``) move the
+    normal crop to the speaker; without them it stays at ``speaker_x``.
     """
-    normal = (
-        "crop=w='trunc(ih*9/16/2)*2':h='trunc(ih/2)*2':"
-        f"x='max(0,min(iw-ow,{speaker_x:.5f}*iw-ow/2))':y=0,scale=1080:1920,setsar=1"
-    )
-    if not stretches or level <= 1.0:
-        return [f"[{source}]{normal}[{output}]"]
 
     def by_time(key, stretches):
         text = f"{stretches[-1][key]:.5f}"
         for item in stretches[-2::-1]:
-            text = f"if(lt(t,{item['end']:.3f}),{item[key]:.5f},{text})"
+            text = f"if(lt(t,{item['end'] - 0.004:.3f}),{item[key]:.5f},{text})"
         return text
+
+    middle = f"({by_time('x', centres)})" if centres else f"{speaker_x:.5f}"
+    normal = (
+        "crop=w='trunc(ih*9/16/2)*2':h='trunc(ih/2)*2':"
+        f"x='max(0,min(iw-ow,{middle}*iw-ow/2))':y=0,scale=1080:1920,setsar=1"
+    )
+    if not stretches or level <= 1.0:
+        return [f"[{source}]{normal}[{output}]"]
 
     # FFmpeg fixes the size of a crop, so every step of zoom has its own.
     steps: dict[float, list] = {}

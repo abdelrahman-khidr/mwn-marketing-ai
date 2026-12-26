@@ -30,13 +30,13 @@ class ZoomTimingTests(unittest.TestCase):
             strength or (lambda a, b: 1.0), framing or (lambda a, b: dict(self.FRAME)),
         )  # fmt: skip
 
-    def test_changes_only_at_sentence_breaks_and_every_4_to_7_seconds(self):
+    def test_changes_only_at_sentence_breaks_and_every_few_seconds(self):
         moments = [2, 6, 9, 12.5, 15, 19, 21, 26, 28, 33, 37, 39]
         stretches = self.plan(40, moments)
         edges = [0.0, *(t for item in stretches for t in (item["start"], item["end"])), 40]
         self.assertTrue(set(edges) <= {0, 40, *moments})
         for a, b in zip(edges, edges[1:]):
-            self.assertTrue(b == a or 4 <= b - a <= 7.5, (a, b))
+            self.assertTrue(b == a or 3 <= b - a <= 7, (a, b))
         self.assertGreater(stretches[0]["start"], 0)  # opens in the normal framing
 
     def test_the_strongest_line_gets_the_closer_framing(self):
@@ -111,7 +111,7 @@ class ZoomTimingTests(unittest.TestCase):
     WORDS = [{"start": t * 0.5, "end": t * 0.5 + 0.45, "text": "word"} for t in range(60)]
 
     def test_a_pause_inside_a_sentence_counts_when_it_is_really_quiet(self):
-        moments, inside = self.cut_moments(self.WORDS, [(9.9, 10.15), (15.2, 15.45)])
+        moments, inside = self.cut_moments(self.WORDS, [(9.9, 10.15), (15.2, 15.38)])
         self.assertEqual(len(moments), 1)  # the second quiet place is inside a word
         self.assertTrue(9.9 < moments[0] < 10.15)
         self.assertEqual(inside, set(moments))
@@ -130,6 +130,58 @@ class ZoomTimingTests(unittest.TestCase):
         self.assertEqual(len(self.cut_moments(words, [(19.9, 20.15)])[0]), 1)
         latin = [unit(8, 12, "inna lillahi wa inna ilayhi rajiun")]
         self.assertEqual(self.cut_moments(self.WORDS, [(9.9, 10.15)], latin)[0], [])
+
+    def test_a_short_dip_between_words_counts_only_in_a_long_stretch(self):
+        silences = [(9.9, 10.15), (13.42, 13.52), (19.9, 20.15), (24.92, 25.02)]
+        moments, _inside = self.cut_moments(self.WORDS, silences)
+        self.assertEqual(len(moments), 4)
+        # With other pauses close by, it is left alone.
+        silences = [(9.9, 10.15), (11.42, 11.52), (13.9, 14.15)]
+        moments, _inside = self.cut_moments(self.WORDS, silences)
+        self.assertFalse([moment for moment in moments if 11 < moment < 12])
+
+    def test_repeated_phrases_and_turns_are_strong(self):
+        said = [
+            "and we defend our own", "and we defend the lands", "and we defend what is sacred",
+            "I'm gonna explain to you what I mean", "but the problem with this topic", "of the and of the",
+        ]  # fmt: skip
+        repeated = effects.line_strengths(said)
+        alone = [effects.line_strength(text) for text in said]
+        self.assertTrue(all(now >= was + 1.5 for now, was in zip(repeated[:3], alone[:3])))
+        self.assertEqual(repeated[3], 0)
+        self.assertGreater(repeated[4], alone[4])
+        self.assertEqual(repeated[5], 0)  # small words said again are not a phrase
+        self.assertEqual(effects.line_strengths([]), [])
+
+    def test_a_strong_first_line_can_open_closer(self):
+        near = self.plan(24, [6, 12, 18], strength=lambda a, b: 3.0 if (a, b) == (0, 6) else 0.0)
+        self.assertEqual(near[0]["start"], 0)
+
+    def test_the_normal_framing_follows_the_speaker_at_every_change(self):
+        faces = [face(t / 2, x=0.40 if t < 20 else 0.50) for t in range(60)]
+        closer = [{"start": 5, "end": 10}, {"start": 20, "end": 25}]
+        wide = effects.normal_stretches(closer, [15], 30, faces, 0.45)
+        self.assertEqual([(s["start"], s["end"]) for s in wide], [(0, 5), (10, 15), (15, 20), (25, 30)])
+        self.assertEqual([s["x"] for s in wide], [0.4, 0.5, 0.5, 0.5])
+        # Without a face there it stays where it was.
+        self.assertEqual(effects.normal_centre([], 0, 5, 0.45), 0.45)
+
+    def test_the_middle_of_each_normal_stretch_is_in_the_filter(self):
+        near = [{"start": 5, "end": 10, "x": 0.5, "y": 0.05, "level": 1.15}]
+        wide = [{"start": 0, "end": 5, "x": 0.41}, {"start": 10, "end": 15, "x": 0.52}]
+        lines = " ".join(effects.zoom_filters("in", "out", 0.45, 1.15, near, centres=wide))
+        self.assertIn("0.41", lines)
+        self.assertIn("0.52", lines)
+        # Zooms saved before 2.12.0 keep the one place they had.
+        self.assertIn("0.45000*iw", " ".join(effects.zoom_filters("in", "out", 0.45, 1.15, near)))
+
+    def test_a_sentence_over_a_shortened_pause_still_counts(self):
+        parts = [{"start": 0.0, "end": 5.0}, {"start": 6.0, "end": 12.0}]
+        clip = {"start": 0.0, "end": 12.0, "segments": parts, "pauses_cut": [{"start": 5.0, "end": 6.0}]}
+        with patch.object(clip_engine, "talk_parts", return_value=[{"start": 0.0, "end": 12.0}]):
+            said = clip_engine._said_in(clip)
+        self.assertEqual(len(clip_engine.units_in_parts([unit(3, 9, "one sentence")], parts)), 0)
+        self.assertEqual(len(clip_engine.units_in_parts([unit(3, 9, "one sentence")], said)), 1)
 
     def test_two_steps_of_zoom_in_one_clip(self):
         near = [
@@ -151,6 +203,10 @@ class ZoomTimingTests(unittest.TestCase):
         join_zoom = clip_engine._vertical_crop(0.5, clip_engine.JOIN_PUNCH_IN)
         self.assertIn(join_zoom, without)
         self.assertNotIn(join_zoom, with_zooms)
+        # With the Zoom effect box unticked there is no zoom at the joins either.
+        off = " ".join(clip_engine.stitch_filters(parts, 0.5, True, 0.0, join_zoom=False)[0])
+        self.assertNotIn(join_zoom, off)
+        self.assertEqual(off.count(clip_engine._vertical_crop(0.5)), 2)
         # Only the second part has the closer picture, up to its last frame.
         self.assertEqual(with_zooms.count("overlay="), 1)
         self.assertIn("[part1]split=2", with_zooms)

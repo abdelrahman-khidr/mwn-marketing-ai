@@ -7,11 +7,12 @@ import os
 import re
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import chatgpt, jobs
+from . import chatgpt, face_look, jobs
 from .config import PROJECT_DIR
 
 WIDTH, HEIGHT = 1080, 1920
@@ -316,20 +317,33 @@ def _crop_around_face(image, speaker_center_x, focus):
     return crop, ((face_x - left) / crop_width, focus[1])
 
 
-# The Cover button rotates through this many of the best speaker frames.
-SPEAKER_FRAME_OPTIONS = 3
-
-
-def rank_speaker_frames(candidates, anchor=None, limit=SPEAKER_FRAME_OPTIONS):
-    """Return up to ``limit`` frame candidates, best first.
+def rank_speaker_frames(candidates, anchor=None):
+    """Return every frame that may be used for the cover, best first.
 
     Each candidate is ``(score, path, focus, has_face, details, timestamp)``.
-    The one-second anchor frame (the moment the clip poster was taken) comes
-    first when it shows a face, so a new cover still matches the clip poster;
-    if only the backup detectors saw it there, a clear view goes first (2.9.78).
-    Then frames with visible eyes, then other face frames, each by score.
-    Without any detected face, the anchor and then the sharpest frames are used.
+    Only moments where the speaker looks good are options (2.11.7,
+    ``face_look``), however many there are. Without any, moments where they are
+    only turned away or looking down; without those, the single best one, so
+    there is always a cover.
+
+    When no face could be judged: the one-second anchor frame (the moment the
+    clip poster was taken) first if it shows a face, unless only the backup
+    detectors saw it there (2.9.78); then frames with visible eyes, then other
+    face frames, each by score; without a face, the anchor and the sharpest.
     """
+    judged = [c for c in candidates if c[4].get("look_score") is not None]
+    if judged:
+
+        def best_first(options):
+            # The zoom needs the face box; a hand before the face hides it.
+            options = [c for c in options if c[3]] or options
+            return sorted(options, key=lambda c: c[4]["look_score"], reverse=True)
+
+        for fine in (("",), face_look.POSE_PROBLEMS):
+            options = [c for c in judged if c[4]["look_problem"] in fine]
+            if options:
+                return best_first(options)
+        return [max(judged, key=lambda c: c[4]["look_score"])]
     speaker = [c for c in candidates if c[3]]
     if speaker:
 
@@ -350,7 +364,7 @@ def rank_speaker_frames(candidates, anchor=None, limit=SPEAKER_FRAME_OPTIONS):
         ranked += sorted(
             (c for c in candidates if c is not anchor), key=lambda c: c[0], reverse=True
         )
-    return ranked[: max(1, limit)]
+    return ranked
 
 
 def choose_speaker_frame(options, previous_timestamp=None):
@@ -366,84 +380,115 @@ def choose_speaker_frame(options, previous_timestamp=None):
     return options[0], 0
 
 
+def _look(picture):
+    """The speaker's look in a picture, or None. A cover never fails over it."""
+    try:
+        return face_look.read(picture)
+    except Exception as exc:
+        print(f"[cover] The speaker's expression could not be checked: {exc}")
+        return None
+
+
+def _face_centered(opened, speaker_center_x):
+    """The 9:16 crop around the speaker, where its middle is, and their look.
+
+    A speaker who leans out of the usual crop is cut off there, so it moves
+    to the face first.
+    """
+    crop = _speaker_portrait_crop(opened, speaker_center_x)
+    look = _look(crop)
+    if look is None or crop.width >= opened.width:
+        return crop, speaker_center_x, look
+    left = min(max(0, speaker_center_x * opened.width - crop.width / 2), opened.width - crop.width)
+    center = (left + look["center"][0] * crop.width) / opened.width
+    crop = _speaker_portrait_crop(opened, center)
+    return crop, center, _look(crop) or look
+
+
+def _frame_times(start, end):
+    """The moments to look at: the clip poster's, then evenly through the clip."""
+    duration = max(0.2, float(end) - float(start))
+    count = max(12, min(40, int(duration / 1.5)))
+    anchor = float(start) + min(1.0, duration / 2)
+    times = [float(start) + duration * (index + 0.5) / count for index in range(count)]
+    return [anchor] + [time for time in times if abs(time - anchor) > 0.2]
+
+
+def _save_frame(source, timestamp, target):
+    from imageio_ffmpeg import get_ffmpeg_exe
+
+    command = [
+        get_ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{timestamp:.3f}",
+        "-i", str(source), "-frames:v", "1", "-y", str(target),
+    ]  # fmt: skip
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return result.returncode == 0 and target.is_file()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _extract_best_frame(
     video_path, start, end, progress_cb=None, previous_timestamp=None, speaker_center_x=0.5
 ):
-    from imageio_ffmpeg import get_ffmpeg_exe
-
     source = Path(video_path)
     if not source.is_file():
         raise RuntimeError("The original project video could not be found for cover creation.")
-    duration = max(0.2, float(end) - float(start))
-    fractions = (0.12, 0.20, 0.28, 0.36, 0.44, 0.52, 0.60, 0.68, 0.76, 0.84, 0.92)
-    anchor_candidate = None
-    candidates = []
-    anchor_timestamp = float(start) + min(1.0, duration / 2)
-    timestamps = [anchor_timestamp]
-    for fraction in fractions:
-        candidate_time = float(start) + duration * fraction
-        if all(abs(candidate_time - existing) > 0.2 for existing in timestamps):
-            timestamps.append(candidate_time)
-    first_round = len(timestamps)
+    try:
+        speaker_center_x = min(0.95, max(0.05, float(speaker_center_x)))
+    except (TypeError, ValueError):
+        speaker_center_x = 0.5
+    timestamps = _frame_times(start, end)
+    looks = []  # (path, middle of the crop, look, timestamp), in time order
     with tempfile.TemporaryDirectory(prefix="mwn-cover-") as temporary:
-        folder = Path(temporary)
-        for index, timestamp in enumerate(timestamps, 1):
-            frame_path = folder / f"frame-{index}.png"
-            command = [
-                get_ffmpeg_exe(),
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                f"{timestamp:.3f}",
-                "-i",
-                str(source),
-                "-frames:v",
-                "1",
-                "-y",
-                str(frame_path),
-            ]
-            try:
-                result = subprocess.run(
-                    command,
-                    capture_output=True,
-                    text=True,
-                    timeout=25,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        paths = [Path(temporary) / f"frame-{index}.png" for index in range(len(timestamps))]
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            saved = pool.map(lambda job: _save_frame(source, *job), zip(timestamps, paths))
+            for index, (ok, path, timestamp) in enumerate(zip(saved, paths, timestamps), 1):
+                if ok:
+                    with Image.open(path) as opened:
+                        _crop, center, look = _face_centered(opened, speaker_center_x)
+                    looks.append((path, center, look, timestamp))
+                _progress(
+                    progress_cb,
+                    30 + int(20 * index / len(timestamps)),
+                    f"Finding a good moment of the speaker ({index}/{len(timestamps)})",
                 )
-                if result.returncode == 0 and frame_path.is_file():
-                    with Image.open(frame_path) as opened:
-                        candidate_frame = _speaker_portrait_crop(opened, speaker_center_x)
-                        score, focus, has_face, details = _face_and_sharpness(candidate_frame)
-                    # Keep only a path and compact metadata while ranking frames;
-                    # reopen the winning full-resolution PNG after the scan.
-                    candidate = (score, frame_path, focus, has_face, details, timestamp)
-                    if index == 1:
-                        anchor_candidate = candidate
-                    candidates.append(candidate)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            _progress(
-                progress_cb,
-                30 + int(20 * min(1.0, index / first_round)),
-                f"Finding a clear speaker frame ({index}/{len(timestamps)})",
-            )
-            if index == first_round and not any(candidate[3] for candidate in candidates):
-                # The zoom needs a face: look at the moments in between as well.
-                timestamps += [float(start) + duration * (f + 0.04) for f in fractions]
-        # Read the winner before TemporaryDirectory removes the extracted frames.
-        if not candidates:
+        if not looks:
             raise RuntimeError("Could not extract a usable frame from the original video.")
-        # A new cover uses the best option (the clip-poster moment when the
-        # speaker is visible there); each regenerate moves to the next of the
-        # top speaker frames.
+        # The slower face check for the zoom only where the speaker looks good.
+        good = [item for item in looks if item[2] and not face_look.problem(item[2])]
+        looks = good or looks
+        scores = iter(face_look.compare([item[2] for item in looks if item[2]]))
+        candidates, anchor_candidate = [], None
+        for path, center, look, timestamp in looks:
+            with Image.open(path) as opened:
+                candidate_frame = _speaker_portrait_crop(opened, center)
+                score, focus, has_face, details = _face_and_sharpness(candidate_frame)
+            details["center_x"] = center
+            if look:
+                details["look_problem"] = face_look.problem(look)
+                details["look_score"] = round(next(scores), 3)
+            candidate = (score, path, focus, has_face, details, timestamp)
+            if timestamp == timestamps[0]:
+                anchor_candidate = candidate
+            candidates.append(candidate)
+        # A new cover uses the best option; making it again moves to the next one.
         options = rank_speaker_frames(candidates, anchor_candidate)
         chosen, rank = choose_speaker_frame(options, previous_timestamp)
+        # Read the winner before TemporaryDirectory removes the extracted frames.
+        center = chosen[4]["center_x"]
         with Image.open(chosen[1]) as opened:
             if chosen[3]:
-                chosen_frame, focus = _crop_around_face(opened, speaker_center_x, chosen[2])
+                chosen_frame, focus = _crop_around_face(opened, center, chosen[2])
             else:
-                chosen_frame, focus = _speaker_portrait_crop(opened, speaker_center_x), chosen[2]
+                chosen_frame, focus = _speaker_portrait_crop(opened, center), chosen[2]
     details = dict(chosen[4])
     details["frame_rank"] = rank + 1
     details["frame_options"] = [round(float(option[5]), 3) for option in options]
@@ -912,7 +957,7 @@ def _extract_frame_at_timestamp(video_path, timestamp, progress_cb=None, speaker
         if result.returncode or not frame_path.is_file():
             raise RuntimeError("Could not reload the current cover frame from the source video.")
         with Image.open(frame_path) as opened:
-            frame = _speaker_portrait_crop(opened, speaker_center_x)
+            frame, speaker_center_x, _look_there = _face_centered(opened, speaker_center_x)
             _, focus, face_found, details = _face_and_sharpness(frame)
             if face_found:
                 frame, focus = _crop_around_face(opened, speaker_center_x, focus)
@@ -1047,12 +1092,13 @@ def generate_reel_cover(
         "speaker_eyes_visible_estimate": frame_quality.get("eyes_visible", 0),
         "speaker_gesture_hint": frame_quality.get("gesture_hint", False),
         "frame_selection_note": (
-            "Speaker-centered portrait crop. A new cover uses the best of the top speaker "
-            "frames (the one-second clip-poster frame when the speaker is visible there); "
-            "each regenerate moves to the next of the top 3. Eye and gesture cues are "
-            "computer-vision estimates."
+            "Speaker-centered portrait crop. Only moments where the speaker looks good are "
+            "options (an estimate made on this PC). A new cover uses the best one; each "
+            "regenerate moves to the next."
         ),
-        # 1-based position of this frame among the top speaker frames, and the
+        # Why no moment was good enough, or "" when this one is.
+        "speaker_look_problem": frame_quality.get("look_problem", ""),
+        # 1-based position of this frame among the options, and the
         # timestamps (seconds in the source video) of those options.
         # A title-only regenerate keeps the frame, so it keeps these too.
         "speaker_frame_rank": frame_quality.get("frame_rank", previous.get("speaker_frame_rank")),

@@ -21,7 +21,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 - **Stitched clips:** ChatGPT may join the strongest parts of one story, always in the order they were spoken. These are always marked for review.
 - **Format:** 9:16 video centred on the speaker, with burned-in captions of at most seven words and two lines. Captions stay below the speaker's face, and Arabic is shaped correctly.
 - **Caption styles:** clean, professional styles in 111 tested colour combinations, or one classic white style.
-- **Zooms on key lines:** cuts to a slightly closer picture and back every few seconds, always in a pause and never during Arabic. The **Zoom effect** box is ticked by default on the Create page, in Find more clips and in the Clip editor, where it also adds zooms to older clips.
+- **Zooms on key lines:** cuts to a slightly closer picture and back every few seconds, on the strongest lines, always in a pause and never during Arabic. The speaker is centred again at every cut. The **Zoom effect** box is ticked by default on the Create page, in Find more clips and in the Clip editor, where it also adds zooms to older clips.
 - **Pace:** new clips get shorter pauses and a clean ending, and open with their strongest line when it is clear by itself. This is automatic, and no clip is left out for lacking one of them.
 - **Find more clips** looks for moments that aren't clipped yet and adds them. It never deletes the clips you have.
 - **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct or search the captions, and set the volumes. The changes are made when you save.
@@ -33,7 +33,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 
 Covers and post text are made only when you ask for them, so you don't pay for clips you won't use.
 
-- **Prepare post** makes the cover and the post text together, and shows the cost first. The cover is 1080 × 1920, from a video frame and the logo, zoomed in with the speaker's face in the middle, with your own text or a ChatGPT title, and is saved next to the clip as `<clip name> - cover.png`. The post text is a caption with 5–10 hashtags based on what is said in the clip.
+- **Prepare post** makes the cover and the post text together, and shows the cost first. The cover is 1080 × 1920, from a video frame and the logo, zoomed in with the speaker's face in the middle, with your own text or a ChatGPT title, and is saved next to the clip as `<clip name> - cover.png`. The post text is a caption with 5–10 hashtags based on what is said in the clip. The app only picks moments where the speaker looks good (no sad, grumpy, surprised or turned-away look). Make the cover again to see the next one.
 - **Copy post text** copies the clip's caption and hashtags.
 - **More** has everything else for a clip: edit or write only the post text, make only the cover, open its transcript, show it in its folder, or delete it.
 - **Publish** posts the clip to Instagram as a Reel. It needs a one-time setup: see [INSTAGRAM_SETUP.md](INSTAGRAM_SETUP.md).

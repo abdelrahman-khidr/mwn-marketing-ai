@@ -2490,6 +2490,13 @@ def _run_window(restore=None):
                                 )
                                 self.status.set(detail)
                                 change_activity["finish"](activity_id, detail, keep_status=True)
+                            elif saved and result.get("speaker_look_problem"):
+                                detail = (
+                                    "Cover saved. This clip has no moment where the speaker faces "
+                                    "the camera with a good expression, so check the picture."
+                                )
+                                self.status.set(detail)
+                                change_activity["finish"](activity_id, detail, keep_status=True)
                             elif saved:
                                 self.clip_notice.set("Cover saved next to the clip")
                                 self.status.set(f"Cover saved: {saved}")
@@ -3693,7 +3700,9 @@ def _run_window(restore=None):
                             if plan["trimmed"]:
                                 edited = cut_caption_srt(edited, ranges)
                             updated["caption_review"] = []
-                            updated["zooms"] = {**(updated.get("zooms") or {}), "on": zooms}
+                            # Switched on again, they are planned anew.
+                            saved = {} if zooms != has_zooms(clip) else updated.get("zooms") or {}
+                            updated["zooms"] = {**saved, "on": zooms}
                             rerender_clip(
                                 updated["source_video"],
                                 updated,

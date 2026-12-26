@@ -133,13 +133,15 @@ If you choose a specific language instead of Auto-detect, that choice is respect
   - Measured on the Jummah clip in the user's screenshot (chin at 1168 px): 2 lines at most, so a 7-word caption became two captions. Humanity #2 (chin at 640 px) keeps whole captions.
   - If even one line would reach the face, the clip is flagged "Needs review". Without a detected face there is no limit.
   - Earlier measurement: a bottom edge at 1580 overlapped Instagram's open-Reel description, and 1536 is 44 px above that. Check a posted Reel.
-- **Zooms on key lines (2.10.0).** `effects.plan_zooms` alternates the normal crop and a closer one, aiming at 4 to 7 seconds each, with the closer one on the stronger lines.
-  - `cut_moments` looks for quiet in the sound, 12 dB below the speaker's average: 0.12 s at a sentence break, 0.2 s between two words inside a sentence. Where neither is found for over 7 seconds, 0.1 s at 8 dB between two words counts too, because in an echoing hall it never gets quieter. Nothing within 1 s of Arabic is used; Arabic words in a row count as one passage.
-  - The face is looked for every 2 seconds (`track_faces`). `best_framing` takes the first of 1.15, 1.12, 1.10 and 1.08 that keeps the face whole, and 1.08 where the face was not seen for over 4 seconds. The chin keeps its height where it can; captions stay below it.
-  - Measured on 14 saved clips of 28 to 113 seconds: 1 to 9 closer stretches each. The longest hold was 7 to 17 seconds, mostly around Arabic. With sentence breaks and 1.15 only, a 91-second clip had one.
+- **Zooms on key lines (2.10.0).** `effects.plan_zooms` alternates the normal crop and a closer one, aiming at 3 to 5.5 seconds each (4 to 7 before 2.12.0), with the closer one on the stronger lines.
+  - `cut_moments` looks for quiet in the sound, 12 dB below the speaker's average: 0.12 s at a sentence break, 0.2 s between two words inside a sentence. Where neither is found for over 5 seconds, 0.1 s at 8 dB counts too, or 0.06 s at 5 dB at the end of a sentence, because in an echoing hall it never gets quieter. Over 7 seconds, 0.06 s at 8 dB between two words counts. Only the picture changes there, so no sound is lost. Nothing within 1 s of Arabic is used; Arabic words in a row count as one passage.
+  - What is said (2.12.0): `line_strengths` adds to the strong words a turn ("but the problem") and a phrase said three times within a few lines ("we defend"). The clip may open with the closer picture when its first line is strong. A pause that was shortened gets a change of framing where possible, which hides the small jump.
+  - The speaker is centred again at every change (2.12.0). `normal_stretches` gives each stretch of the normal crop its own middle, saved as `normal`; before, the whole clip had one. The middle only moves at a change, so the picture never drifts.
+  - The face is looked for twice a second (`track_faces`), with the YuNet model that also checks the covers. From the side, the middle moves towards the back of the head, so the whole turban fits. `best_framing` takes the first of 1.15, 1.12, 1.10 and 1.08 that keeps the face whole, and 1.08 where the face was not seen for over 2 seconds. The chin keeps its height where it can; captions stay below it.
+  - Measured on 10 saved clips of 36 to 108 seconds: a change about every 5 seconds. The longest hold was 6 to 8.4 seconds, where it was up to 10.4 before 2.12.0. Clips with longer Arabic passages hold longer: 13 and 33 seconds in two of them.
   - A 1080p source is enlarged 1.78 times for a 9:16 clip and 2.04 times when zoomed. `MAX_ENLARGEMENT` is 2.05, so 720p gets no zoom.
   - The zoom is applied inside each part of a stitched clip. Applied after the join, its framing changed one frame before the picture did.
-  - `project.json` keeps `zooms` and `face_track` per clip, in seconds of the clip since 2.11.0 (`shown`) and of the talk before (`closer`). The same plan is used again until the clip is cut.
+  - `project.json` keeps `zooms` and `face_track` per clip, in seconds of the clip since 2.11.0 (`shown`) and of the talk before (`closer`). The same plan is used again until the clip is cut or gets a new caption style. Plans from before 2.12.0 have no `plan` number and keep their look.
 - **Pace (2.11.0).** `pacing.py` only changes the clip's parts (`segments`), so trims, cuts and re-renders work as for stitched clips.
   - `long_pauses` uses the silences from `detect_audio_pauses`. On 140 saved clips it removes about 5% of the time. The cuts are saved as `pauses_cut`; a join listed there does not force a change of framing.
   - Parts begin and end between two pictures (`on_frames`). Measured after 12 parts, the sound is 3 ms off.
@@ -168,6 +170,12 @@ If you choose a specific language instead of Auto-detect, that choice is respect
 ## FFmpeg
 
 The bundled `imageio-ffmpeg` binary is used for audio extraction, frame sampling, rendering, trimming, and posters. NVENC is used when a working NVIDIA encoder is detected; otherwise libx264. Caption files and working files go to short temporary folders under `runtime/temp` so Windows path limits are never reached.
+
+## Cover pictures (2.11.7)
+
+- `mwn_app/assets/faces` holds two models from the OpenCV Zoo, with their licenses: `face_detection_yunet_2023mar.onnx` (MIT, 0.2 MB) and `facial_expression_recognition_mobilefacenet_2022july.onnx` (Apache 2.0, 4.8 MB; its authors report 88% on the RAF-DB test set). They run on the processor with OpenCV; no picture leaves the PC.
+- The limits in `face_look.py` were set by eye on 144 moments of 12 real clips. A wide-open mouth is read as "happy" with some surprise, so more than 8% surprise is left out.
+- It can miss a blink behind glasses, and one speaker's plain look can be read as sad. Look at the cover before you publish it.
 
 ## Nasheeds and volumes (2.9.57)
 
