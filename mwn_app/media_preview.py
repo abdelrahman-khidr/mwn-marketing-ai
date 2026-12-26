@@ -984,7 +984,7 @@ class ClipEditor(QMainWindow):
         self.level_note.setText(
             "The nasheed may cover the speaker's words. Lower it, or raise the speaker."
             if close
-            else "The nasheed is quieter while the speaker talks and rises a little in the pauses."
+            else "The nasheed stays at this volume all through the clip."
         )
         self._refresh_now()
         self._update_save_label()

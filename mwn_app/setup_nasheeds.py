@@ -126,9 +126,16 @@ class NasheedsSection:
         tk.Label(row, text="Default volume", bg=k.SURF, fg=k.FG, font=(k.SANS, 10)).pack(
             side="right"
         )
+        self.show_saved_volume()
+        # The app can be open twice: the other window may have changed it.
+        outer.bind("<Enter>", self.show_saved_volume)
+
+    def show_saved_volume(self, _event=None):
+        """The slider always shows the volume that new clips really get."""
+        self.volume.command = None
         self.volume.set(default_nasheed_volume())
-        self._show_volume()
         self.volume.command = self._volume_moved
+        self._show_volume()
 
     def _show_volume(self):
         value = int(self.volume.get())
@@ -160,7 +167,8 @@ class NasheedsSection:
 
     # ---------- the list ----------
     def refresh(self):
-        """Read the library again, without holding up the window."""
+        """Read the volume and the library again, without holding up the window."""
+        self.show_saved_volume()
         self.token += 1
         token = self.token
 

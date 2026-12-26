@@ -254,17 +254,11 @@ class VolumeTests(unittest.TestCase):
             audio_mix._looped(sound, 12 * rate), audio_mix._looped(sound, 12 * rate, rate // 2)
         )
 
-    def test_louder_in_pauses_and_eased_at_both_ends(self):
-        speech = np.random.default_rng(1).normal(0, 0.1, 16_000 * 12)
-        speech[16_000 * 4 : 16_000 * 7] = 0
-        times, curve = audio_mix.volume_curve(speech, 16_000, 12)
-
-        def at(second):
-            return curve[np.argmin(np.abs(times - second))]
-
-        self.assertGreater(at(6), at(3) * 1.3)
-        self.assertLess(at(0.05), 0.1)
-        self.assertLess(at(11.95), 0.1)
+    def test_one_level_all_through_and_eased_at_both_ends(self):
+        curve = audio_mix._eased(12 * audio_mix.STEM_RATE)
+        middle = curve[2 * audio_mix.STEM_RATE : 10 * audio_mix.STEM_RATE]
+        self.assertEqual((middle.min(), middle.max()), (1.0, 1.0))  # no rise in pauses
+        self.assertLess(max(curve[0], curve[-1]), 0.1)
 
 
 class DefaultVolumeTests(unittest.TestCase):
@@ -398,7 +392,43 @@ class LibraryAndMixTests(unittest.TestCase):
             clip["path"], nasheeds.library()[0], self.root / "stem.wav"
         )
         speaker = nasheeds.loudness(clip["path"])
-        self.assertAlmostEqual(nasheeds.loudness(stem), speaker - 6, delta=2.5)
+        self.assertAlmostEqual(nasheeds.loudness(stem), speaker - 6, delta=0.5)
+
+    def test_a_new_clip_gets_the_volume_from_setup(self):
+        """From the saved setting to the sound in the finished file (2.15.2)."""
+        nasheeds.add([self.root / "01 Morning Track.wav"])
+        for percent in (20, 40, 80):
+            clip = self.make_clip()
+            clip.update({"path": str(Path(clip["path"])), "duration": 6})
+            Path(clip["path"]).with_suffix(".srt").write_text(
+                "1\n00:00:00,000 --> 00:00:02,000\nwords\n", "utf-8"
+            )
+            clip["srt"] = str(Path(clip["path"]).with_suffix(".srt"))
+            with patch.object(settings, "SETTINGS_PATH", self.root / "settings.json"):
+                settings.save_settings(nasheed_volume=percent)
+                audio_mix.auto_nasheed(clip)
+            self.assertEqual(clip["sound"]["volume"], percent)
+            speaker = audio_mix.speech_path(clip["path"])
+            # The nasheed at the slider's top, and how much of it is in the file.
+            stem = audio_mix.build_stem(speaker, nasheeds.library()[0], self.root / "stem.wav")
+            mixed, alone, full = (
+                nasheeds.decode(path, 48_000)[:, 0] for path in (clip["path"], speaker, stem)
+            )
+            left = mixed - np.roll(alone, self.lag(mixed, alone))[: len(mixed)]
+            full = np.roll(np.pad(full, (0, len(left)))[: len(left)], self.lag(left, full))
+            part = float(np.dot(left, full) / np.dot(full, full))
+            self.assertAlmostEqual(
+                20 * np.log10(part), (percent - 100) * audio_mix.STEP_DB, delta=0.7, msg=percent
+            )
+            speaker.unlink()
+
+    @staticmethod
+    def lag(a, b):
+        """How many samples the encoder put in front of ``a``."""
+        size = 2 ** int(np.ceil(np.log2(2 * len(a))))
+        found = np.fft.irfft(np.fft.rfft(a, size) * np.conj(np.fft.rfft(b, size)))
+        place = int(np.argmax(found))
+        return place - size if place > size // 2 else place
 
     def test_a_missing_nasheed_leaves_the_clip_alone(self):
         clip = self.make_clip(3)

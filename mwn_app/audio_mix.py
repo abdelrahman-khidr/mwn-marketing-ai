@@ -6,7 +6,8 @@ nothing is mixed twice and the nasheed can always be taken out again. The
 picture is copied, not made again, so saving a sound change takes seconds.
 
 ``build_stem`` makes the nasheed ready for one clip: matched to the speaker's
-loudness, and a little lower while they speak.
+loudness, and at one level all through, so the chosen volume is what is heard
+(2.15.2; until then it rose by 4 dB in the speaker's pauses).
 The editor plays that same file, so what is heard there is what is saved.
 """
 
@@ -23,15 +24,14 @@ from .settings import default_nasheed_volume
 
 STEM_RATE = 48_000
 SPEECH_RATE = 16_000
-FRAME = 0.05  # seconds per volume step
 # At the top of the slider a nasheed is still this much quieter than the
 # speaker, so it can't drown them. The middle, the recommended level, is 18 dB
 # below: heard, but clearly behind the voice.
 LOUDEST_DB = -6.0
 STEP_DB = 0.24
 RECOMMENDED = 50
-# In the speaker's pauses the nasheed comes up by this much.
-PAUSE_LIFT_DB = 4.0
+# A nearly silent part of a nasheed is not turned up by more than this.
+LOUDEST_BOOST_DB = 20.0
 SOFTER = "highpass=f=110,equalizer=f=2600:t=o:w=1.6:g=-4"  # room for the voice
 
 DEFAULT_SOUND: dict[str, Any] = {
@@ -124,41 +124,13 @@ def _join(video, sound, target) -> None:
 
 
 # ---------- the nasheed, ready for one clip ----------
-def _speaking(speech, frame: int):
-    """For every step: is the speaker talking? Short gaps between words count."""
+def _eased(count: int):
+    """The same level all through, eased in at the start and out at the end."""
     import numpy as np
 
-    steps = max(1, len(speech) // frame)
-    if len(speech) < frame:
-        return np.zeros(steps, dtype=bool)
-    power = (speech[: steps * frame].reshape(steps, frame) ** 2).mean(axis=1)
-    level = 10 * np.log10(power + 1e-10)
-    talking = level > np.percentile(level, 85) - 16
-    reach = int(0.35 / FRAME)
-    return np.convolve(talking, np.ones(2 * reach + 1), mode="same") > 0
-
-
-def volume_curve(speech, rate: int, length: float = 0):
-    """The nasheed's volume at every step: lower under speech, eased in at the start and out at the end."""
-    import numpy as np
-
-    frame = int(rate * FRAME)
-    talking = _speaking(speech, frame)
-    steps = max(len(talking), int(np.ceil(length / FRAME)))
-    talking = np.pad(talking, (0, steps - len(talking)))
-    target = np.where(talking, 0.0, PAUSE_LIFT_DB)
-    curve = np.empty(steps)
-    now = 0.0
-    for step in range(steps):
-        # Down quickly when they speak, up slowly when they stop.
-        speed = FRAME / (0.12 if target[step] < now else 0.7)
-        now += (target[step] - now) * min(1.0, speed)
-        curve[step] = now
-    curve = 10 ** (curve / 20)
-    times = (np.arange(steps) + 0.5) * FRAME
-    total = length or steps * FRAME
-    curve *= np.clip(times / 1.0, 0.0, 1.0) * np.clip((total - times) / 1.8, 0.0, 1.0)
-    return times, curve
+    times = np.arange(count, dtype=np.float32) / STEM_RATE
+    total = count / STEM_RATE
+    return np.clip(times / 1.0, 0.0, 1.0) * np.clip((total - times) / 1.8, 0.0, 1.0)
 
 
 def _looped(sound, length: int, start: int = 0):
@@ -215,17 +187,25 @@ def build_stem(
         raise RuntimeError("The clip has no sound to put a nasheed under.")
     count = int(seconds * STEM_RATE)
     sound = _looped(nasheeds.decode(nasheed["path"], STEM_RATE, 2, SOFTER), count, int(start * STEM_RATE))
-    times, curve = volume_curve(speech, SPEECH_RATE, seconds)
-    gain = 10 ** ((nasheeds.loudness(speech_media) - float(nasheed["lufs"]) + LOUDEST_DB) / 20)
-    volume = np.interp(np.arange(count) / STEM_RATE, times, curve).astype(np.float32) * gain
-    ready = np.clip(sound[:count] * volume[: len(sound), None], -1.0, 1.0)
+    sound = sound[:count] * _eased(count)[: len(sound), None]
     target = Path(target)
+    _write(target, sound)
+    # The part that is heard is measured, not the whole nasheed: its chorus can
+    # be much louder than the rest, and would then be over the chosen volume.
+    wanted = nasheeds.loudness(speech_media) + LOUDEST_DB
+    gain = min(LOUDEST_BOOST_DB, wanted - nasheeds.loudness(target))
+    _write(target, sound * 10 ** (gain / 20))
+    return target
+
+
+def _write(target: Path, sound) -> None:
+    import numpy as np
+
     with wave.open(str(target), "wb") as out:
         out.setnchannels(2)
         out.setsampwidth(2)
         out.setframerate(STEM_RATE)
-        out.writeframes((ready * 32767).astype("<i2").tobytes())
-    return target
+        out.writeframes((np.clip(sound, -1.0, 1.0) * 32767).astype("<i2").tobytes())
 
 
 # ---------- saving ----------

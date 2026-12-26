@@ -27,7 +27,7 @@ Transcription, captions and video rendering run on your own computer. ChatGPT ch
 - **Edit** opens the clip in one window. Split it on the timeline, cut parts out or put them back, trim both ends, and undo or redo. Correct or search the captions, and set the volumes. The changes are made when you save.
 - **Nasheeds:** a quiet nasheed can play under the speaker. You fill the library yourself, from **Setup → Nasheeds** or in the editor (**Edit → Sound → Add nasheeds**, sound files or a ZIP). The app sorts each one as Cheerful, Motivating, Calm or Reflective and picks a random one that suits what is said in the clip. This runs on your PC without AI, and you can pick another. Change a nasheed's tone under **Setup → Nasheeds**. New clips get one while **Add a nasheed** is ticked, on the Create page or under **Setup → Nasheeds**, where you also set its default volume.
 - **Nasheed library (Setup → Nasheeds):** Listen to each nasheed, change its tone, add files or delete one.
-- **Volumes:** the speaker and the nasheed each have their own. **Start from** chooses which part of the nasheed the clip begins with. The nasheed starts well below the speaker and rises a little in pauses. It also plays under Arabic, including Qur'an recitation, so turn it off for clips where it doesn't belong.
+- **Volumes:** the speaker and the nasheed each have their own. **Start from** chooses which part of the nasheed the clip begins with. The nasheed is well below the speaker and stays at the volume you chose all through the clip. New clips use the one from **Setup → Nasheeds**. It also plays under Arabic, including Qur'an recitation, so turn it off for clips where it doesn't belong.
 
 ### Posting
 
