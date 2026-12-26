@@ -102,7 +102,17 @@ class PostTextTests(unittest.TestCase):
         self.assertNotEqual(generated[0], generated[1])
         instructions = request.call_args_list[0].args[0][0]["content"]
         # Written like a person (2.11.5): these asked for the AI-sounding pattern.
-        for wanted in ("everyday words", "Make one point", "End on a statement", "never more than one"):
+        for wanted in (
+            "everyday words",
+            "Make one point",
+            "End on a statement",
+            "never more than one",
+            "Write two sentences",
+            "never its topic",
+            "naming the people in a story is fine",
+            "Only when the transcript itself urges people to act",
+            "Do not add a lesson or advice that the transcript does not give",
+        ):
             self.assertIn(wanted, instructions)
         for gone in ("polished", "engaging opening", "apply together"):
             self.assertNotIn(gone, instructions)

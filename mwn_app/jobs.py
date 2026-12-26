@@ -92,7 +92,7 @@ JOBS = (
         "balanced",
         ("ask", "off"),
         "a post",
-        (800, 120),
+        (1100, 120),
         ("clip_social_post",),
         "Post text needs ChatGPT. Connect it under Setup, then try again, or write your own: "
         "More, then Edit post text.",
